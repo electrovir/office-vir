@@ -1,0 +1,73 @@
+# office-vir
+
+Host a shared document library on your own computer. Everyone with an account can edit the same documents, spreadsheets, presentations, and Markdown files in their browser.
+
+## Install and start
+
+Use Node.js 24.6 or newer with npm on macOS (Apple silicon) or Linux (x64 or ARM64). Run this command on the computer that will store your documents.
+
+```sh
+npx office-vir
+```
+
+The first run downloads the server and prepares font previews. The launcher runs in the background and opens the sign-in page. If the browser doesn't open, visit [http://localhost:8000](http://localhost:8000) on the server. With HTTPS configured, use [https://localhost:8000](https://localhost:8000) or the hostname on your certificate.
+
+Running the command again opens the running server. The launcher checks for updates and switches versions when no documents are open.
+
+## Create an account
+
+After the first start, run this in the terminal on the server. Replace `alice` with the login name you want.
+
+```sh
+npx --package=office-vir office-vir-add-user --name alice
+```
+
+Enter a password when prompted, then sign in. Repeat with a different name for each person. Using an existing name resets that person's password and invalidates their previous sessions.
+
+## Serve over HTTPS
+
+Configure HTTPS before signing in over the network. Without a certificate, office-vir serves plain HTTP. Use a certificate for the hostname your users visit and put its private key beside it with the same base name and a `.key` extension.
+
+For example, with `office.crt` and `office.key` in the same directory, start the server with the following command.
+
+```sh
+npx office-vir --https-cert /path/to/office.crt
+```
+
+You can also set `HTTPS_CERT_PATH` to the certificate path. The command-line flag takes precedence. If a server is already running, stop it before changing its settings.
+
+## Choose a port and data folder
+
+The defaults are port `8000` and `~/.office-vir`. Use the same data folder when starting the server and managing accounts. Only one server runs at a time, because the installed converter keeps a single font list. Stop the running server before starting one with another data folder.
+
+```sh
+npx office-vir --port 8231 --data-dir "$HOME/shared-office"
+npx --package=office-vir office-vir-add-user --data-dir "$HOME/shared-office" --name alice
+```
+
+## Work with files
+
+-   Choose **New** to create a document, spreadsheet, presentation, Markdown file, or folder.
+-   Drag files onto the dashboard or choose **Upload**. Supported extensions are `.docx`, `.xlsx`, `.pptx`, and `.md`.
+-   Click a document to edit it. Open the same file in another account to collaborate.
+-   In list view, click a folder's arrow to expand it or double-click the folder to enter it.
+-   Right-click a file to download, rename, move, or trash it. Close open documents before moving them.
+-   In Markdown, use **Preview** to see the rendered text beside the editor and **PDF** to download a copy.
+
+The data folder contains the shared files in `documents/` and deleted items in `trash/`. Keep the rest of the folder private because it also contains account data and server secrets.
+
+## Stop or troubleshoot
+
+Close the editors, then read the launcher's process ID from `server.lock` in the data folder. For the default folder, run the following.
+
+```sh
+cat ~/.office-vir/server.lock
+```
+
+Confirm the process belongs to the office-vir launcher with `ps -p PID -o command=`, replacing `PID` with that number. Run `kill PID` with the same number to stop the launcher and its server.
+
+Check `launcher.log` in the data folder if startup fails. At startup and once a minute, the launcher checks whether the log has reached 5 MiB. When it does, the launcher saves the latest 5 MiB as `launcher.log.1`, replacing the previous backup, and clears the active log.
+
+## Licenses
+
+This package is licensed `(MIT OR CC0-1.0)`. The server it downloads contains [Euro-Office](https://github.com/Euro-Office), which is licensed AGPL-3.0 and is based on the original ONLYOFFICE software by Ascensio System SIA. The modifications office-vir makes to it are under the same license. office-vir is not affiliated with Euro-Office or ONLYOFFICE. See the [notices](https://github.com/electrovir/office-vir/blob/HEAD/packages/server/NOTICE.md) for what a release changes, where its source code is, and the licenses of the other software in it. A running server shows the same notices under **About and licenses** in the account menu.

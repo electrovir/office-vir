@@ -1,0 +1,72 @@
+{
+    "name": "@evir/office-vir-root",
+    "version": "0.0.1",
+    "private": true,
+    "homepage": "https://github.com/electrovir/office-vir",
+    "bugs": {
+        "url": "https://github.com/electrovir/office-vir/issues"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/electrovir/office-vir.git"
+    },
+    "license": "(MIT OR CC0-1.0)",
+    "author": {
+        "name": "electrovir",
+        "url": "https://github.com/electrovir"
+    },
+    "sideEffects": false,
+    "type": "module",
+    "workspaces": [
+        "packages/*"
+    ],
+    "scripts": {
+        "compile": "virmator compile",
+        "docs": "virmator docs",
+        "format": "virmator format",
+        "init": "nmlink",
+        "lint": "virmator lint fix",
+        "publish": "virmator publish npm run test:all",
+        "test": "npm run compile && mono-vir for-each-async npm run test",
+        "test:all": "npm run test:coverage && runstorm --names spelling,format,docs,deps,lint \"npm run test:spelling\" \"npm run test:format\" \"npm run test:docs\" \"npm run test:deps\" \"npm run test:lint\"",
+        "test:coverage": "npm run compile && mono-vir for-each-async npm run test:coverage",
+        "test:deps": "virmator deps check",
+        "test:docs": "virmator docs check",
+        "test:format": "virmator format check",
+        "test:lint": "virmator lint",
+        "test:spelling": "virmator spellcheck",
+        "test:update": "npm run compile && mono-vir for-each-async npm run test:update"
+    },
+    "devDependencies": {
+        "@eslint/js": "10.0.1",
+        "@stylistic/eslint-plugin": "^6.1.0",
+        "@stylistic/eslint-plugin-ts": "^4.4.1",
+        "@typescript-eslint/eslint-plugin": "^8.75.0",
+        "cspell": "^10.7.0",
+        "dependency-cruiser": "^18.9.1",
+        "esbuild": "^0.28.2",
+        "eslint": "^10.16.0",
+        "eslint-config-prettier": "^10.2.0",
+        "eslint-plugin-jsdoc": "^65.7.5",
+        "eslint-plugin-playwright": "^2.12.2",
+        "eslint-plugin-prettier": "^5.5.7",
+        "eslint-plugin-sonarjs": "^4.2.3",
+        "eslint-plugin-unicorn": "^80.0.0",
+        "markdown-code-example-inserter": "^3.1.2",
+        "mono-vir": "^2.5.1",
+        "npm-check-updates": "^23.1.1",
+        "prettier": "3.3.3",
+        "prettier-plugin-interpolated-html-tags": "^2.0.2",
+        "prettier-plugin-jsdoc": "^1.8.1",
+        "prettier-plugin-multiline-arrays": "~4.1.11",
+        "prettier-plugin-organize-imports": "^4.3.0",
+        "prettier-plugin-packagejson": "^3.1.0",
+        "prettier-plugin-sort-json": "^4.3.0",
+        "prettier-plugin-toml": "^4.1.0",
+        "typescript-eslint": "^8.75.0",
+        "virmator": "^14.42.0"
+    },
+    "engines": {
+        "node": ">=24.6"
+    }
+}

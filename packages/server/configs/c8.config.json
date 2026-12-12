@@ -1,0 +1,24 @@
+{
+    "all": true,
+    "branches": 90,
+    "checkCoverage": true,
+    "clean": true,
+    "exclude": [
+        "**/*.test.ts",
+        "**/*.example.ts",
+        "**/*.mock.ts",
+        "**/*.script.ts",
+        "src/browser/**"
+    ],
+    "functions": 91,
+    "include": [
+        "src/**/*.ts"
+    ],
+    "lines": 88,
+    "reporter": [
+        "html",
+        "text-summary"
+    ],
+    "skipFull": true,
+    "statements": 88
+}

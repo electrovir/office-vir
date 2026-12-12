@@ -1,0 +1,481 @@
+import {check} from '@augment-vir/assert';
+import {
+    type AnyByteSize,
+    HttpMethod,
+    HttpStatus,
+    log,
+    type MaybePromise,
+    type SelectFrom,
+} from '@augment-vir/common';
+import type {AnyDuration} from 'date-vir';
+import {stat} from 'node:fs/promises';
+import {type IncomingMessage, Server, type ServerResponse} from 'node:http';
+import type {Socket} from 'node:net';
+import {join} from 'node:path';
+import type {Duplex} from 'node:stream';
+import {type SecureContext, TLSSocket} from 'node:tls';
+import {buildUrl, UrlEncoding} from 'url-vir';
+import {WebSocketServer} from 'ws';
+import {vendorRootDir} from '../file-paths.js';
+import {markdownSocketPath} from '../markdown-socket-route.js';
+import {aboutRoutes} from './about-routes.js';
+import {
+    type AccessGrant,
+    AppRoute,
+    RequestError,
+    RouteAccess,
+    type RouteContext,
+    type RouteDefinition,
+} from './app-route.js';
+import {isHttpsRequest} from './auth.js';
+import {browserScriptRoutes} from './browser-bundles.js';
+import {Editor, findDocumentFromUrl} from './document-formats.js';
+import {documentsRoutes} from './documents-routes.js';
+import {serveEditorAsset} from './editor-assets.js';
+import {serveGeneratedFontFile} from './generated-font-files.js';
+import {imageRoutes} from './image-routes.js';
+import {libraryRoutes} from './library-routes.js';
+import {loginRoutes} from './login-routes.js';
+import {createMarkdownSessions} from './markdown-sessions.js';
+import {watchUsers} from './users.js';
+
+const appRoutes = {
+    ...loginRoutes,
+    ...documentsRoutes,
+    ...libraryRoutes,
+    ...imageRoutes,
+    ...browserScriptRoutes,
+    ...aboutRoutes,
+} as const satisfies Record<AppRoute, RouteDefinition>;
+
+/**
+ * The editors request their files under a cache-busting `/<version>-<hash>/` prefix, which nginx
+ * strips in Euro-Office's packaged server.
+ */
+const versionPrefix = /^\/\d+\.\d+\.\d+[-.]\w+\//;
+
+/**
+ * DocService's stored-file links, which carry their own expiring signature. This server downloads
+ * saved documents from them with no session.
+ */
+const signedLinkPrefixes = [
+    '/cache/files/',
+    '/storage-cache/files/',
+];
+
+/** The first byte of a TLS handshake. Plain http starts with a method name instead. */
+const tlsHandshakeByte = 0x16;
+
+/** How long a new connection may stay silent before it is dropped. */
+const firstByteTimeout = {
+    milliseconds: 30_000,
+} as const satisfies AnyDuration;
+
+/**
+ * Hands `socket` to the http server wrapped in TLS when it starts a TLS handshake, and as it is
+ * otherwise, so one port serves browsers over https and DocService over plain http.
+ */
+function acceptConnection({
+    socket,
+    secureContext,
+    emitConnection,
+}: Readonly<{
+    socket: Socket;
+    secureContext: SecureContext;
+    emitConnection: (socket: Socket) => void;
+}>) {
+    /** A socket that errors before the http server has it would otherwise crash the process. */
+    socket.on('error', () => {
+        socket.destroy();
+    });
+    /**
+     * The http server only starts its own timeouts once it has the socket, which is after the first
+     * byte.
+     */
+    socket.setTimeout(firstByteTimeout.milliseconds, () => {
+        socket.destroy();
+    });
+    socket.once('data', (firstChunk: Buffer) => {
+        socket.setTimeout(0);
+        socket.pause();
+        socket.unshift(firstChunk);
+        if (firstChunk[0] === tlsHandshakeByte) {
+            emitConnection(
+                new TLSSocket(socket, {
+                    isServer: true,
+                    secureContext,
+                    ALPNProtocols: [
+                        'http/1.1',
+                    ],
+                }),
+            );
+        } else {
+            emitConnection(socket);
+            /** The http server never reads a socket that was paused before it got it. */
+            socket.resume();
+        }
+    });
+}
+
+/**
+ * Sets `x-forwarded-proto` to the protocol `request` came over, replacing any the client sent.
+ * DocService builds the links it gives editors from this header, so one the client sent would end
+ * up in them.
+ */
+function setForwardedProto(request: SelectFrom<IncomingMessage, {headers: true; socket: true}>) {
+    request.headers['x-forwarded-proto'] = isHttpsRequest(request) ? 'https' : 'http';
+}
+
+/**
+ * Whether a page on another origin sent `request`. The session cookie's `SameSite` compares sites,
+ * which ignore the port, so it still reaches this server from another app on the same host.
+ */
+function isCrossOrigin(request: Readonly<SelectFrom<IncomingMessage, {headers: true}>>) {
+    return (
+        !!request.headers.origin && URL.parse(request.headers.origin)?.host !== request.headers.host
+    );
+}
+
+/**
+ * Strips {@link versionPrefix}, in place since DocService reads the same request. Returns whether
+ * the request had the prefix.
+ */
+export function stripVersionPrefix(request: SelectFrom<IncomingMessage, {url: true}>) {
+    const originalUrl = request.url;
+    request.url = originalUrl?.replace(versionPrefix, '/');
+    return request.url !== originalUrl;
+}
+
+/** Sends a browser without a session to the login page, and anything else a 401. */
+function rejectWithoutSession({request, response, url}: Readonly<RouteContext>) {
+    if (request.method === HttpMethod.Get && request.headers.accept?.includes('text/html')) {
+        response.writeHead(HttpStatus.Found, {
+            location: buildUrl(
+                AppRoute.Login,
+                {
+                    search: {
+                        next: `${url.pathname}${url.search}`,
+                    },
+                },
+                {
+                    encoding: UrlEncoding.Encode,
+                },
+            ).href,
+        });
+    } else {
+        response.writeHead(HttpStatus.Unauthorized);
+    }
+    response.end();
+}
+
+const accessChecks: {
+    [Access in RouteAccess]: {
+        findGrant(context: Readonly<RouteContext>): Promise<AccessGrant[Access] | undefined>;
+        reject(context: Readonly<RouteContext>): void;
+    };
+} = {
+    [RouteAccess.Public]: {
+        findGrant() {
+            return Promise.resolve({});
+        },
+        reject() {
+            throw new Error('A public route was refused.');
+        },
+    },
+    [RouteAccess.Session]: {
+        async findGrant({request, authClient}) {
+            const userName = await authClient.findSessionUserName(request);
+            return userName
+                ? {
+                      userName,
+                  }
+                : undefined;
+        },
+        reject: rejectWithoutSession,
+    },
+    [RouteAccess.DocService]: {
+        async findGrant({request, authClient}) {
+            const docServicePayload = await authClient.findDocServicePayload(request);
+            return docServicePayload
+                ? {
+                      docServicePayload,
+                  }
+                : undefined;
+        },
+        reject({response}) {
+            response.writeHead(HttpStatus.Unauthorized).end();
+        },
+    },
+};
+
+/**
+ * Serves `request` when it is for an {@link AppRoute} or an editor asset or font. Every other
+ * non-administrative request goes to DocService once it has a session or is a signed link.
+ */
+export async function routeRequest({
+    forward,
+    ...baseContext
+}: Readonly<
+    Omit<RouteContext, 'url'> & {
+        forward: () => void;
+    }
+>) {
+    const isVersioned = stripVersionPrefix(baseContext.request);
+    const url = URL.parse(baseContext.request.url || '/', baseContext.internalOrigin);
+    /** DocService exposes cluster controls under /internal without requiring an admin session. */
+    if (!url || /^\/internal(?:\/|$)/iu.test(url.pathname)) {
+        baseContext.response.writeHead(HttpStatus.NotFound).end();
+        return;
+    } else if (isCrossOrigin(baseContext.request)) {
+        baseContext.response.writeHead(HttpStatus.Forbidden).end();
+        return;
+    }
+    const context: RouteContext = {
+        ...baseContext,
+        url,
+    };
+    if (check.isEnumValue(url.pathname, AppRoute)) {
+        const route: RouteDefinition = appRoutes[url.pathname];
+        const grant = await accessChecks[route.access].findGrant(context);
+        if (!grant) {
+            accessChecks[route.access].reject(context);
+            return;
+        }
+        try {
+            /** Each grant came from the check for this route's own access. */
+            await (
+                route.handle satisfies RouteDefinition['handle'] as (
+                    context: Readonly<RouteContext & AccessGrant[RouteAccess]>,
+                ) => MaybePromise<void>
+            )({
+                ...context,
+                ...grant,
+            });
+        } catch (error) {
+            if (!(error instanceof RequestError) || context.response.headersSent) {
+                throw error;
+            }
+            context.response
+                .writeHead(error.status, {
+                    'content-type': 'text/plain; charset=utf-8',
+                })
+                .end(error.message);
+        }
+    } else if (signedLinkPrefixes.some((prefix) => baseContext.request.url?.startsWith(prefix))) {
+        forward();
+    } else if (await baseContext.authClient.findSessionUserName(baseContext.request)) {
+        if (isVersioned && (await serveEditorAsset(context, vendorRootDir))) {
+            return;
+        }
+        if (!(await serveGeneratedFontFile(context))) {
+            forward();
+        }
+    } else {
+        rejectWithoutSession(context);
+    }
+}
+
+/** Bigger than a markdown file is expected to be, small enough that a message can't fill memory. */
+const maxMarkdownMessageSize = {
+    bytes: 16_777_216,
+} as const satisfies AnyByteSize;
+
+/**
+ * Joins a WebSocket upgrade to the open markdown file its `name` query parameter names. A name that
+ * is not a markdown document in the documents folder gets a 404.
+ */
+async function upgradeMarkdownSocket({
+    request,
+    socket,
+    head,
+    url,
+    documentsDir,
+    markdownSocketServer,
+    markdownSessions,
+    userName,
+}: Readonly<
+    SelectFrom<RouteContext, {url: true; documentsDir: true; markdownSessions: true}> & {
+        request: IncomingMessage;
+        socket: Duplex;
+        head: Buffer;
+        markdownSocketServer: WebSocketServer;
+        userName: string;
+    }
+>) {
+    const document = findDocumentFromUrl(url);
+    const isMarkdownFile =
+        document?.format.editor === Editor.Markdown &&
+        (await stat(join(documentsDir, document.name)).then(
+            (stats) => stats.isFile(),
+            () => false,
+        ));
+    if (document && isMarkdownFile) {
+        markdownSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+            markdownSessions.connect({
+                name: document.name,
+                socket: webSocket,
+                userName,
+            });
+        });
+    } else {
+        socket.end(`HTTP/1.1 ${HttpStatus.NotFound} Not Found\r\n\r\n`);
+    }
+}
+
+/**
+ * Routes every request DocService's HTTP server gets through {@link routeRequest}, and refuses
+ * WebSocket upgrades without a session. An open WebSocket is closed once its session ends, such as
+ * when its user changes password or is removed. Past that check, upgrades to the markdown editor's
+ * socket are served here and every other one goes to DocService. DocService creates its server
+ * itself, so this hooks every `http.Server` in the process.
+ */
+export function installRequestRouting({
+    secureContext,
+    ...params
+}: Readonly<
+    Omit<RouteContext, 'url' | 'request' | 'response' | 'markdownSessions'> & {
+        /** Serves https beside plain http, and sends other machines' plain http requests to it. */
+        secureContext: SecureContext | undefined;
+    }
+>) {
+    const markdownSessions = createMarkdownSessions(params);
+    /**
+     * Every open WebSocket, markdown or DocService's, and the request that opened it with a
+     * session.
+     */
+    const sessionSockets = new Map<Duplex, IncomingMessage>();
+    watchUsers({
+        dataDir: params.dataDir,
+        async onChange() {
+            await Promise.all(
+                [...sessionSockets].map(
+                    async ([
+                        socket,
+                        request,
+                    ]) => {
+                        if (!(await params.authClient.findSessionUserName(request))) {
+                            socket.destroy();
+                        }
+                    },
+                ),
+            );
+        },
+    });
+    const markdownSocketServer = new WebSocketServer({
+        noServer: true,
+        maxPayload: maxMarkdownMessageSize.bytes,
+    });
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- Only ever invoked through `.call(this, ...)` with the emitting server.
+    const originalEmit = Server.prototype.emit;
+    Server.prototype.emit = function (this: Server, event: string | symbol, ...args: unknown[]) {
+        if (event === 'connection' && secureContext) {
+            acceptConnection({
+                socket: args[0] satisfies unknown as Socket,
+                secureContext,
+                emitConnection: (socket) => originalEmit.call(this, event, socket),
+            });
+            return true;
+        } else if (event === 'request') {
+            const [
+                request,
+                response,
+            ] = args satisfies unknown[] as [
+                IncomingMessage,
+                ServerResponse,
+            ];
+            if (
+                secureContext &&
+                !isHttpsRequest(request) &&
+                /** DocService's own requests, to `internalOrigin`, come from this machine. */
+                request.socket.remoteAddress !== request.socket.localAddress
+            ) {
+                response
+                    .writeHead(HttpStatus.PermanentRedirect, {
+                        location: `https://${request.headers.host || ''}${request.url || '/'}`,
+                    })
+                    .end();
+                return true;
+            }
+            setForwardedProto(request);
+            routeRequest({
+                ...params,
+                markdownSessions,
+                request,
+                response,
+                forward: () => originalEmit.call(this, event, ...args),
+            }).catch((error: unknown) => {
+                if (!response.headersSent) {
+                    response.writeHead(HttpStatus.InternalServerError);
+                }
+                response.end();
+                log.error(error);
+            });
+            return true;
+        } else if (event === 'upgrade') {
+            const [
+                request,
+                socket,
+                head,
+            ] = args satisfies unknown[] as [
+                IncomingMessage,
+                Duplex,
+                Buffer,
+            ];
+            if (isCrossOrigin(request)) {
+                socket.end(`HTTP/1.1 ${HttpStatus.Forbidden} Forbidden\r\n\r\n`);
+                return true;
+            }
+            stripVersionPrefix(request);
+            setForwardedProto(request);
+            params.authClient
+                .findSessionUserName(request)
+                .then(async (userName) => {
+                    const url = URL.parse(request.url || '/', params.internalOrigin);
+                    if (!userName) {
+                        socket.end(`HTTP/1.1 ${HttpStatus.Unauthorized} Unauthorized\r\n\r\n`);
+                        return;
+                    } else if (socket.destroyed) {
+                        /** Its `close` already fired, so the listener below would never run. */
+                        return;
+                    }
+                    sessionSockets.set(socket, request);
+                    socket.once('close', () => {
+                        sessionSockets.delete(socket);
+                    });
+                    if (url?.pathname === markdownSocketPath) {
+                        await upgradeMarkdownSocket({
+                            request,
+                            socket,
+                            head,
+                            url,
+                            documentsDir: params.documentsDir,
+                            markdownSocketServer,
+                            markdownSessions,
+                            userName,
+                        });
+                    } else {
+                        originalEmit.call(this, event, ...args);
+                    }
+                })
+                .catch((error: unknown) => {
+                    socket.destroy();
+                    log.error(error);
+                });
+            return true;
+        } else {
+            return originalEmit.call(this, event, ...args);
+        }
+    };
+
+    return {
+        async flushMarkdownDocuments() {
+            await markdownSessions.flush();
+        },
+        hasOpenDocuments() {
+            return (
+                [...params.editingSessions.values()].some((session) => session.hasEditor) ||
+                markdownSessions.hasOpenDocuments()
+            );
+        },
+    };
+}

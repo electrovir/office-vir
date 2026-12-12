@@ -1,0 +1,19 @@
+{
+    "all": true,
+    "exclude": [
+        "**/*.test.ts"
+    ],
+    "include": [
+        "src/server/auth.ts",
+        "src/server/document-formats.ts",
+        "src/server/documents-routes.ts",
+        "src/server/editor-assets.ts",
+        "src/server/euro-office-config.ts",
+        "src/server/login-limiter.ts",
+        "src/server/login-routes.ts",
+        "src/server/secrets.ts",
+        "src/util/**/*.ts"
+    ],
+    "lines": 100,
+    "perFile": true
+}

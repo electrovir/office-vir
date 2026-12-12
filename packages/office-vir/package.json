@@ -1,0 +1,59 @@
+{
+    "name": "office-vir",
+    "version": "0.0.1",
+    "description": "Installs and starts office-vir, a self-hosted office suite for editing documents, spreadsheets, presentations, and markdown together in the browser.",
+    "keywords": [
+        "docx",
+        "euro-office",
+        "office",
+        "self-hosted"
+    ],
+    "homepage": "https://github.com/electrovir/office-vir",
+    "bugs": {
+        "url": "https://github.com/electrovir/office-vir/issues"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/electrovir/office-vir.git"
+    },
+    "license": "(MIT OR CC0-1.0)",
+    "author": {
+        "name": "electrovir",
+        "url": "https://github.com/electrovir"
+    },
+    "sideEffects": false,
+    "type": "module",
+    "main": "src/index.ts",
+    "module": "src/index.ts",
+    "types": "src/index.ts",
+    "bin": {
+        "office-vir": "src/office-vir.script.ts",
+        "office-vir-add-user": "src/add-user.script.ts"
+    },
+    "scripts": {
+        "compile": "virmator compile",
+        "test": "virmator test node",
+        "test:coverage": "virmator test node coverage"
+    },
+    "dependencies": {
+        "@augment-vir/assert": "^32.8.1",
+        "@augment-vir/common": "^32.8.1",
+        "@augment-vir/node": "^32.8.1",
+        "cli-vir": "^1.1.3",
+        "date-vir": "^9.4.1",
+        "update-vir": "^0.2.0",
+        "url-vir": "^2.2.2"
+    },
+    "devDependencies": {
+        "@augment-vir/test": "^32.8.1",
+        "@types/node": "^26.6.11",
+        "c8": "^12.0.0",
+        "istanbul-smart-text-reporter": "^1.1.5"
+    },
+    "engines": {
+        "node": ">=24.6"
+    },
+    "publishConfig": {
+        "access": "public"
+    }
+}

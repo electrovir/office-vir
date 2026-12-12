@@ -1,0 +1,503 @@
+// cspell:word nosniff
+import {check} from '@augment-vir/assert';
+import {
+    convertByteSize,
+    createUuidV4,
+    extractExtension,
+    HttpStatus,
+    removeDuplicates,
+    type SelectFrom,
+    wrapInTry,
+} from '@augment-vir/common';
+import {getNowInIsoString} from 'date-vir';
+import {constants, createReadStream, createWriteStream} from 'node:fs';
+import {copyFile, link, lstat, mkdir, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
+import {basename, dirname, join, relative} from 'node:path';
+import {buffer} from 'node:stream/consumers';
+import {pipeline} from 'node:stream/promises';
+import {limitByteSize} from 'update-vir';
+import {DataEntry, newFileTemplateDir} from '../file-paths.js';
+import {type libraryShape, moveRequestShape, pathRequestShape} from '../library-api.js';
+import {
+    AppRoute,
+    RequestError,
+    RouteAccess,
+    type RouteContext,
+    type RouteDefinition,
+} from './app-route.js';
+import {
+    Editor,
+    findDocumentFormat,
+    findImageContentType,
+    findSafePath,
+    isStoredFile,
+    maxDocumentSize,
+    maxImageSize,
+    readDocument,
+    readStoredFileName,
+} from './document-formats.js';
+import {escapeHtml, sendHtml} from './html.js';
+import {imageSniffSize, sniffImageContentType} from './image-content.js';
+import {rewriteMovedLinks} from './markdown-link-index.js';
+import {
+    assertFile,
+    assertPost,
+    readJsonRequest,
+    sendJson,
+    wrapFileErrors,
+} from './route-helpers.js';
+import {listSafeEntries} from './safe-entries.js';
+
+type LibraryRoute =
+    | AppRoute.List
+    | AppRoute.Library
+    | AppRoute.CreateDocument
+    | AppRoute.CreateFolder
+    | AppRoute.Upload
+    | AppRoute.Download
+    | AppRoute.Move
+    | AppRoute.Trash;
+
+type OpenDocumentsParams = Readonly<
+    SelectFrom<RouteContext, {editingSessions: true; markdownSessions: true}>
+>;
+
+/** Writes the empty document `filePath`, refusing to replace one that exists. */
+const documentCreators: Readonly<Record<Editor, (filePath: string) => Promise<void>>> = {
+    async [Editor.EuroOffice](filePath) {
+        await copyFile(
+            join(newFileTemplateDir, 'default', `new${extractExtension(filePath).extension}`),
+            filePath,
+            constants.COPYFILE_EXCL,
+        );
+    },
+    async [Editor.Markdown](filePath) {
+        await writeFile(filePath, '', {
+            flag: 'wx',
+        });
+    },
+};
+
+/** `rawPath` as a {@link findSafePath safe path}, or a 400. */
+function readSafePath(rawPath: string) {
+    const path = findSafePath(rawPath);
+    if (!path) {
+        throw new RequestError({
+            status: HttpStatus.BadRequest,
+            message: `'${rawPath}' is not a valid name.`,
+        });
+    }
+    return path;
+}
+
+/** The leading bytes of the file at `filePath`, as many as tell which kind of image it is. */
+async function readFileHead(filePath: string) {
+    return await buffer(
+        createReadStream(filePath, {
+            start: 0,
+            end: imageSniffSize.bytes - 1,
+        }),
+    );
+}
+
+/** Every document open in an editor, with who has it open. */
+function listOpenDocuments({editingSessions, markdownSessions}: OpenDocumentsParams) {
+    return [
+        ...[...editingSessions]
+            .filter(
+                ([
+                    ,
+                    session,
+                ]) => session.hasEditor,
+            )
+            .map(
+                ([
+                    name,
+                    session,
+                ]) => {
+                    return {
+                        name,
+                        userNames: session.userNames,
+                    };
+                },
+            ),
+        ...markdownSessions.listOpenDocuments(),
+    ];
+}
+
+/** Whether `name` is the document or folder `path`, or inside that folder. */
+function isAtOrInside({name, path}: Readonly<{name: string; path: string}>) {
+    return name === path || name.startsWith(`${path}/`);
+}
+
+/**
+ * Refuses to move or trash `path` while it, or a document inside it, is open in an editor. The
+ * editors load and save their document by its name, so they would lose it.
+ */
+function assertNotOpen({path, ...params}: OpenDocumentsParams & Readonly<{path: string}>) {
+    const openDocument = listOpenDocuments(params).find(({name}) => {
+        return isAtOrInside({
+            name,
+            path,
+        });
+    });
+    if (openDocument) {
+        throw new RequestError({
+            status: HttpStatus.Conflict,
+            message: `'${openDocument.name}' is open in an editor. Close it first.`,
+        });
+    }
+}
+
+/**
+ * Forgets the sessions of `path`, and of the documents inside it, once it has moved away. A session
+ * no editor joined would hand the next editor page the old file's key.
+ */
+function forgetSessions({
+    path,
+    editingSessions,
+}: Readonly<SelectFrom<RouteContext, {editingSessions: true}> & {path: string}>) {
+    [...editingSessions.keys()]
+        .filter((name) => {
+            return isAtOrInside({
+                name,
+                path,
+            });
+        })
+        .forEach((name) => editingSessions.delete(name));
+}
+
+/**
+ * The names of the markdown documents that are `path` or inside the folder `path`, which is stored
+ * at `filePath`.
+ */
+async function listMarkdownDocuments({
+    path,
+    filePath,
+    isDirectory,
+}: Readonly<{path: string; filePath: string; isDirectory: boolean}>) {
+    return (
+        isDirectory
+            ? (
+                  await readdir(filePath, {
+                      recursive: true,
+                      withFileTypes: true,
+                  })
+              )
+                  .filter((entry) => entry.isFile())
+                  .map((entry) => {
+                      return join(path, relative(filePath, join(entry.parentPath, entry.name)));
+                  })
+            : [path]
+    ).filter((name) => findDocumentFormat(name)?.editor === Editor.Markdown);
+}
+
+/** The home page and the routes it uses to browse and change the documents folder. */
+export const libraryRoutes = {
+    [AppRoute.List]: {
+        access: RouteAccess.Session,
+        handle({response, userName}) {
+            sendHtml(response, {
+                title: 'office-vir',
+                head: [
+                    '<style>:root {color-scheme: light dark;} html, body {margin: 0; min-height: 100%;}</style>',
+                    `<script type="module" src="${AppRoute.HomeScript}"></script>`,
+                ].join(''),
+                body: `<div id="home" data-user="${escapeHtml(userName)}"></div>`,
+            });
+        },
+    },
+    [AppRoute.Library]: {
+        access: RouteAccess.Session,
+        async handle({response, documentsDir, editingSessions, markdownSessions}) {
+            const paths = await listSafeEntries(documentsDir);
+            const openDocuments = listOpenDocuments({
+                editingSessions,
+                markdownSessions,
+            });
+            const documents = await Promise.all(
+                paths
+                    .filter(({entry, path}) => {
+                        return entry.isFile() && isStoredFile(path);
+                    })
+                    .map(async ({path}) => {
+                        /** A document deleted since it was listed is left out. */
+                        const stats = await stat(join(documentsDir, path)).catch(() => undefined);
+                        return (
+                            stats && {
+                                name: path,
+                                modifiedAt: stats.mtimeMs,
+                                userNames: removeDuplicates(
+                                    openDocuments.find(({name}) => name === path)?.userNames || [],
+                                ),
+                            }
+                        );
+                    }),
+            );
+            sendJson(response, {
+                folders: paths.filter(({entry}) => entry.isDirectory()).map(({path}) => path),
+                documents: documents.filter(check.isTruthy),
+            } satisfies typeof libraryShape.runtimeType);
+        },
+    },
+    [AppRoute.CreateDocument]: {
+        access: RouteAccess.Session,
+        async handle({request, response, documentsDir}) {
+            const {name, format} = readDocument(
+                (
+                    await readJsonRequest({
+                        request,
+                        shape: pathRequestShape,
+                    })
+                ).name,
+            );
+            await wrapFileErrors(name, () => {
+                return documentCreators[format.editor](join(documentsDir, name));
+            });
+            response.writeHead(HttpStatus.NoContent).end();
+        },
+    },
+    [AppRoute.CreateFolder]: {
+        access: RouteAccess.Session,
+        async handle({request, response, documentsDir}) {
+            const name = readSafePath(
+                (
+                    await readJsonRequest({
+                        request,
+                        shape: pathRequestShape,
+                    })
+                ).name,
+            );
+            await wrapFileErrors(name, () => mkdir(join(documentsDir, name)));
+            response.writeHead(HttpStatus.NoContent).end();
+        },
+    },
+    /** Takes the file as the raw body, and its name as the `name` query parameter. */
+    [AppRoute.Upload]: {
+        access: RouteAccess.Session,
+        async handle({request, response, url, documentsDir}) {
+            assertPost(request);
+            const name = readStoredFileName(url);
+            const imageContentType = findImageContentType(name);
+            const maxSize = imageContentType ? maxImageSize : maxDocumentSize;
+            if (
+                Number(request.headers['content-length']) >
+                convertByteSize(maxSize, {
+                    bytes: true,
+                }).bytes
+            ) {
+                throw new RequestError({
+                    status: HttpStatus.PayloadTooLarge,
+                    message: `'${name}' is too large.`,
+                });
+            }
+            /** Hidden, so the documents list skips it until it is complete. */
+            const temporaryPath = join(documentsDir, dirname(name), `.upload-${createUuidV4()}`);
+            try {
+                await wrapFileErrors(name, async () => {
+                    await pipeline(
+                        limitByteSize({
+                            chunks: request,
+                            maxSize,
+                            tooLargeMessage: `'${name}' is too large.`,
+                        }),
+                        createWriteStream(temporaryPath, {
+                            flags: 'wx',
+                        }),
+                    );
+                    if (
+                        imageContentType &&
+                        imageContentType !==
+                            sniffImageContentType(await readFileHead(temporaryPath))
+                    ) {
+                        throw new RequestError({
+                            status: HttpStatus.UnsupportedMediaType,
+                            message: `'${name}' does not hold the kind of image its name says.`,
+                        });
+                    }
+                    /** Unlike `rename`, `link` refuses to replace a document that has this name. */
+                    await link(temporaryPath, join(documentsDir, name));
+                });
+            } finally {
+                await rm(temporaryPath, {
+                    force: true,
+                });
+            }
+            response.writeHead(HttpStatus.NoContent).end();
+        },
+    },
+    [AppRoute.Download]: {
+        access: RouteAccess.Session,
+        async handle({response, url, documentsDir}) {
+            const name = readStoredFileName(url);
+            const filePath = join(documentsDir, name);
+            await assertFile({
+                name,
+                filePath,
+            });
+            response.writeHead(HttpStatus.Ok, {
+                'content-type': 'application/octet-stream',
+                'x-content-type-options': 'nosniff',
+                'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(basename(name))}`,
+            });
+            await pipeline(createReadStream(filePath), response);
+        },
+    },
+    [AppRoute.Move]: {
+        access: RouteAccess.Session,
+        async handle({
+            request,
+            response,
+            documentsDir,
+            editingSessions,
+            markdownSessions,
+            markdownLinks,
+        }) {
+            const body = await readJsonRequest({
+                request,
+                shape: moveRequestShape,
+            });
+            const from = readSafePath(body.from);
+            const to = readSafePath(body.to);
+            const stats = await wrapFileErrors(from, () => lstat(join(documentsDir, from)));
+            if (
+                stats.isFile() &&
+                extractExtension(from).extension !== extractExtension(to).extension
+            ) {
+                throw new RequestError({
+                    status: HttpStatus.BadRequest,
+                    message: `'${to}' must keep the '${extractExtension(from).extension}' extension.`,
+                });
+            } else if (
+                stats.isDirectory() &&
+                isAtOrInside({
+                    name: to,
+                    path: from,
+                })
+            ) {
+                throw new RequestError({
+                    status: HttpStatus.BadRequest,
+                    message: `'${from}' can't move inside itself.`,
+                });
+            }
+            assertNotOpen({
+                path: from,
+                editingSessions,
+                markdownSessions,
+            });
+            /** Before the move, while each link still resolves to its file. */
+            await markdownSessions.flush();
+            await markdownLinks.refresh(documentsDir);
+            const linkedDocuments = await markdownLinks.findDocumentsAffectedByMove(from);
+            const target = await wrapInTry(() => lstat(join(documentsDir, to)), {
+                fallbackValue: undefined,
+            });
+            if (
+                from !== to &&
+                from.toLowerCase() === to.toLowerCase() &&
+                target?.ino === stats.ino &&
+                target.dev === stats.dev
+            ) {
+                /**
+                 * On a file system that ignores letter case, the new name already resolves to the
+                 * entry being renamed, so `link` and the folder check below would both refuse it.
+                 */
+                await rename(join(documentsDir, from), join(documentsDir, to));
+            } else if (stats.isFile()) {
+                await wrapFileErrors(to, async () => {
+                    /** Unlike `rename`, `link` refuses to replace a document that has this name. */
+                    await link(join(documentsDir, from), join(documentsDir, to));
+                    await rm(join(documentsDir, from));
+                });
+            } else {
+                /** `link` can't move a folder, so two moves to one new name can still collide. */
+                if (target) {
+                    throw new RequestError({
+                        status: HttpStatus.Conflict,
+                        message: `'${to}' already exists.`,
+                    });
+                }
+                await wrapFileErrors(to, () => {
+                    return rename(join(documentsDir, from), join(documentsDir, to));
+                });
+            }
+            forgetSessions({
+                path: from,
+                editingSessions,
+            });
+            await Promise.all(
+                (
+                    await listMarkdownDocuments({
+                        path: to,
+                        filePath: join(documentsDir, to),
+                        isDirectory: stats.isDirectory(),
+                    })
+                ).map(async (name) => {
+                    await markdownSessions.moveHistory({
+                        from: `${from}${name.slice(to.length)}`,
+                        to: name,
+                    });
+                }),
+            );
+            await rewriteMovedLinks({
+                documentNames: linkedDocuments,
+                from,
+                to,
+                documentsDir,
+                markdownSessions,
+            });
+            response.writeHead(HttpStatus.NoContent).end();
+        },
+    },
+    /** Moves a document or folder into the data folder's `trash` folder, under the time it went. */
+    [AppRoute.Trash]: {
+        access: RouteAccess.Session,
+        async handle({
+            request,
+            response,
+            dataDir,
+            documentsDir,
+            editingSessions,
+            markdownSessions,
+        }) {
+            const name = readSafePath(
+                (
+                    await readJsonRequest({
+                        request,
+                        shape: pathRequestShape,
+                    })
+                ).name,
+            );
+            const stats = await wrapFileErrors(name, () => lstat(join(documentsDir, name)));
+            assertNotOpen({
+                path: name,
+                editingSessions,
+                markdownSessions,
+            });
+            const trashPath = join(
+                dataDir,
+                DataEntry.Trash,
+                getNowInIsoString().replaceAll(':', '-'),
+                name,
+            );
+            await mkdir(dirname(trashPath), {
+                recursive: true,
+            });
+            await rename(join(documentsDir, name), trashPath);
+            forgetSessions({
+                path: name,
+                editingSessions,
+            });
+            await Promise.all(
+                (
+                    await listMarkdownDocuments({
+                        path: name,
+                        filePath: trashPath,
+                        isDirectory: stats.isDirectory(),
+                    })
+                ).map((documentName) => markdownSessions.forgetHistory(documentName)),
+            );
+            response.writeHead(HttpStatus.NoContent).end();
+        },
+    },
+} as const satisfies Record<LibraryRoute, RouteDefinition>;

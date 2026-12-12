@@ -1,0 +1,117 @@
+name: 'tagged-release'
+
+on:
+    push:
+        tags:
+            - 'v*'
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    build-shared-assets:
+        name: 'Build Shared Assets'
+        # The shared folders come partly from the macOS desktop app, which only macOS can open.
+        runs-on: 'macos-latest'
+
+        steps:
+            - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+            - uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+              with:
+                  node-version-file: '.nvmrc'
+                  cache: 'npm'
+            - name: build
+              run: |
+                  npm ci
+                  npm run init
+                  cd packages/server
+                  npm run fetch-vendor -- web-apps sdkjs sdkjs-plugins dictionaries document-formats core-fonts
+                  npm run build-release
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                  name: release-assets-shared
+                  path: packages/server/dist-release/
+                  if-no-files-found: error
+
+    build-platform-assets:
+        name: 'Build ${{ matrix.platform }} Assets'
+        strategy:
+            matrix:
+                include:
+                    - platform: darwin-arm64
+                      runner: macos-latest
+                    - platform: linux-x64
+                      runner: ubuntu-latest
+                    - platform: linux-arm64
+                      runner: ubuntu-24.04-arm
+        runs-on: ${{ matrix.runner }}
+
+        steps:
+            - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+            - uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+              with:
+                  node-version-file: '.nvmrc'
+                  cache: 'npm'
+            - name: build
+              run: |
+                  npm ci
+                  npm run init
+                  cd packages/server
+                  npm run fetch-vendor -- server x2t
+                  npm run build-release -- --platform-specific
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                  name: release-assets-${{ matrix.platform }}
+                  path: packages/server/dist-release/
+                  if-no-files-found: error
+
+    tagged-release:
+        name: 'Tagged Release'
+        needs:
+            - build-shared-assets
+            - build-platform-assets
+        runs-on: 'ubuntu-latest'
+        # Only this environment, which only `v*` tags can deploy to, holds the signing key.
+        environment: update-vir-release
+        permissions:
+            contents: write
+
+        steps:
+            - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+            - uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+              with:
+                  node-version-file: '.nvmrc'
+                  cache: 'npm'
+            # Installs the locked update-vir, so signing never runs whatever npx would fetch.
+            - name: install
+              run: npm ci
+            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+              with:
+                  pattern: release-assets-*
+                  merge-multiple: true
+                  path: dist-release
+            - name: sign release assets
+              working-directory: dist-release
+              env:
+                  UPDATE_VIR_PRIVATE_KEY: ${{ secrets.UPDATE_VIR_PRIVATE_KEY }}
+              run: npx update-vir sign "$GITHUB_REF_NAME" *.tgz
+            # Immutable releases reject assets once published, so the assets go on a draft first.
+            - name: publish release with its assets
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  gh release create "$GITHUB_REF_NAME" dist-release/* --draft --verify-tag --title "$GITHUB_REF_NAME" --notes ''
+                  gh release edit "$GITHUB_REF_NAME" --draft=false
+            - uses: electrovir/release-vir@ac86f7955e75fdeba65fa32f28be3d228d07ef34 # dev
