@@ -21,7 +21,7 @@ The code in this repository is licensed `(MIT OR CC0-1.0)`. A running office-vir
 
 ## Development
 
-The [npm package](packages/office-vir) installs and launches releases. The [server package](packages/server) contains the dashboard, editing services, and release build.
+The [npm package](packages/office-vir) installs and launches releases. The [server package](packages/server) contains the dashboard, editing services, and release build. The [config package](packages/config) holds the types for config files.
 
 To run the checks from the repository root, install the locked dependencies and the Chromium browser used by the integration test.
 

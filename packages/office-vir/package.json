@@ -39,8 +39,12 @@
         "@augment-vir/assert": "^32.8.1",
         "@augment-vir/common": "^32.8.1",
         "@augment-vir/node": "^32.8.1",
+        "@office-vir/config": "^0.0.1",
         "cli-vir": "^1.1.3",
+        "config-vir": "^2.0.0",
         "date-vir": "^9.4.1",
+        "object-shape-tester": "^6.15.3",
+        "tsx": "^4.23.16",
         "update-vir": "^0.2.0",
         "url-vir": "^2.2.2"
     },

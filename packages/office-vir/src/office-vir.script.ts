@@ -14,6 +14,7 @@ import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {activateVersion, fetchLatestPublishedVersion, readLocalVersionStatus} from 'update-vir';
 import {buildUrl} from 'url-vir';
+import {applyConfigFile, configArgDefinitions} from './config-file.js';
 import {buildDataDirLockPath, isProcessRunning, readDataDirLockHolder} from './data-dir-lock.js';
 import {isServingOfficeVir} from './is-serving.js';
 import {
@@ -112,11 +113,20 @@ async function readOrInstallActiveVersion() {
 
 try {
     const options = resolveServerArgs(
-        parseArgs(process.argv, serverArgDefinitions, {
-            binName: 'office-vir',
-            packageJsonPath: undefined,
-            importMeta: import.meta,
-        }),
+        await applyConfigFile(
+            parseArgs(
+                process.argv,
+                {
+                    ...serverArgDefinitions,
+                    ...configArgDefinitions,
+                },
+                {
+                    binName: 'office-vir',
+                    packageJsonPath: undefined,
+                    importMeta: import.meta,
+                },
+            ),
+        ),
     );
     const origin = buildUrl(options.httpsCertPath ? 'https://localhost' : 'http://localhost', {
         port: options.port,

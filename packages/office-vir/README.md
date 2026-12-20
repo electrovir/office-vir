@@ -45,6 +45,36 @@ npx office-vir --port 8231 --data-dir "$HOME/shared-office"
 npx --package=office-vir office-vir-add-user --data-dir "$HOME/shared-office" --name alice
 ```
 
+## Use a config file
+
+Instead of repeating flags, put the settings in a file and pass it with `--config`. Both commands accept it. The file sets `port`, `dataDir`, and `httpsCert`, all optional. It can be JSON, YAML, TOML, JavaScript, or TypeScript. JavaScript and TypeScript files default export the settings.
+
+```json
+{
+    "dataDir": "shared-office",
+    "httpsCert": "certs/office.crt",
+    "port": 8231
+}
+```
+
+```sh
+npx office-vir --config /path/to/office.json
+npx --package=office-vir office-vir-add-user --config /path/to/office.json --name alice
+```
+
+Relative paths in the file are relative to the file. A flag overrides the same setting in the file.
+
+For a typed TypeScript config, install [`@office-vir/config`](https://www.npmjs.com/package/@office-vir/config) beside the file.
+
+```ts
+import {type OfficeVirConfig} from '@office-vir/config';
+
+export default {
+    port: 8231,
+    dataDir: 'shared-office',
+} satisfies OfficeVirConfig;
+```
+
 ## Work with files
 
 -   Choose **New** to create a document, spreadsheet, presentation, Markdown file, or folder.

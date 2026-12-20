@@ -5,31 +5,17 @@
 
 import {log} from '@augment-vir/common';
 import {askQuestion} from '@augment-vir/node';
-import {FlagRequirement, parseArgs} from 'cli-vir';
+import {parseArgs} from 'cli-vir';
 import {mkdir} from 'node:fs/promises';
-import {resolveDataDir, serverArgDefinitions} from 'office-vir';
+import {addUserArgDefinitions, resolveDataDir} from 'office-vir';
 import {saveUser} from './server/users.js';
 
 try {
-    const args = parseArgs(
-        process.argv,
-        {
-            name: {
-                flag: {
-                    valueRequirement: FlagRequirement.Required,
-                },
-                type: 'string',
-                required: true,
-                description: 'The name the user logs in with.',
-            },
-            dataDir: serverArgDefinitions.dataDir,
-        },
-        {
-            binName: 'office-vir-add-user',
-            packageJsonPath: undefined,
-            importMeta: import.meta,
-        },
-    );
+    const args = parseArgs(process.argv, addUserArgDefinitions, {
+        binName: 'office-vir-add-user',
+        packageJsonPath: undefined,
+        importMeta: import.meta,
+    });
     const dataDir = resolveDataDir(args.dataDir);
     const password = await askQuestion(`Password for ${args.name}: `, {
         hideUserInput: true,

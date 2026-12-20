@@ -64,6 +64,23 @@ export const serverArgDefinitions = {
 } as const satisfies ArgDefinitions;
 
 /**
+ * The `cli-vir` args that adding a user takes.
+ *
+ * @category Internal
+ */
+export const addUserArgDefinitions = {
+    name: {
+        flag: {
+            valueRequirement: FlagRequirement.Required,
+        },
+        type: 'string',
+        required: true,
+        description: 'The name the user logs in with.',
+    },
+    dataDir: serverArgDefinitions.dataDir,
+} as const satisfies ArgDefinitions;
+
+/**
  * The absolute data folder for a `--data-dir` arg, absolute since the server changes its working
  * directory.
  *

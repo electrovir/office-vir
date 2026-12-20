@@ -1,0 +1,49 @@
+{
+    "name": "@office-vir/config",
+    "version": "0.0.1",
+    "description": "Types and validation for office-vir config files.",
+    "keywords": [
+        "config",
+        "office",
+        "self-hosted"
+    ],
+    "homepage": "https://github.com/electrovir/office-vir",
+    "bugs": {
+        "url": "https://github.com/electrovir/office-vir/issues"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/electrovir/office-vir.git"
+    },
+    "license": "(MIT OR CC0-1.0)",
+    "author": {
+        "name": "electrovir",
+        "url": "https://github.com/electrovir"
+    },
+    "sideEffects": false,
+    "type": "module",
+    "main": "src/index.ts",
+    "module": "src/index.ts",
+    "types": "src/index.ts",
+    "scripts": {
+        "compile": "virmator compile",
+        "test": "virmator test node",
+        "test:coverage": "virmator test node coverage"
+    },
+    "dependencies": {
+        "object-shape-tester": "^6.15.3"
+    },
+    "devDependencies": {
+        "@augment-vir/assert": "^32.8.1",
+        "@augment-vir/test": "^32.8.1",
+        "@types/node": "^26.6.11",
+        "c8": "^12.0.0",
+        "istanbul-smart-text-reporter": "^1.1.5"
+    },
+    "engines": {
+        "node": ">=24.6"
+    },
+    "publishConfig": {
+        "access": "public"
+    }
+}
