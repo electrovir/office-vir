@@ -75,7 +75,10 @@ async function findDependencyDirs(
     );
 }
 
-/** The license files of every npm package the app bundles, each under its package's name. */
+/**
+ * The license files of every npm package the app depends on at any depth, each under its package's
+ * name. That covers everything the app bundles, and some packages it does not.
+ */
 async function readThirdPartyLicenses() {
     const sections = await Promise.all(
         (await findDependencyDirs(packageDir)).toSorted().map(async (dir) => {

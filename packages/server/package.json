@@ -1,6 +1,6 @@
 {
     "name": "@evir/office-vir-server",
-    "version": "0.0.1",
+    "version": "0.1.0",
     "private": true,
     "description": "The office-vir server, its vendored Euro-Office, its launcher, and its release build.",
     "homepage": "https://github.com/electrovir/office-vir",
@@ -47,7 +47,7 @@
         "lib0": "^0.2.120",
         "marked": "^18.4.1",
         "object-shape-tester": "^6.15.3",
-        "office-vir": "^0.0.1",
+        "office-vir": "^0.1.0",
         "pdfmake": "^0.3.16",
         "request-filtering-agent": "^3.3.1",
         "theme-vir": "^29.0.3",
