@@ -1,4 +1,4 @@
-import {assert} from '@augment-vir/assert';
+import {assert, waitUntil} from '@augment-vir/assert';
 import {describe, it} from '@augment-vir/test';
 import {mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -247,7 +247,16 @@ describe('document dashboard', () => {
                 await images.nth(3).waitFor({
                     state: 'attached',
                 });
-                await page.waitForLoadState('networkidle');
+                /** The fourth image is the one from another site, which never loads. */
+                await waitUntil.isTrue(async () => {
+                    return await images.evaluateAll((elements) => {
+                        return (
+                            elements.filter((element) => {
+                                return 'naturalWidth' in element && element.naturalWidth;
+                            }).length === 3
+                        );
+                    });
+                });
                 const [download] = await Promise.all([
                     page.waitForEvent('download'),
                     page.locator('[data-test-id=pdf]').click(),
