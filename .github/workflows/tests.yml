@@ -25,7 +25,15 @@ jobs:
               with:
                   node-version-file: '.nvmrc'
             - name: run test
+              # Without an explicit shell, GitHub runs bash without its option that fails a pipe
+              # when any command in it fails, and the pipe into tee below would hide a failing
+              # test run.
+              shell: bash
               run: |
                   npm ci
                   npx playwright install --with-deps chromium
-                  npm run test:all
+                  # Node 24 sometimes crashes a test file that loads PGlite with this V8 check
+                  # (https://github.com/nodejs/node/issues/67556). Only that crash is retried.
+                  npm run test:all 2>&1 | tee "$RUNNER_TEMP/test-all.log" || {
+                      grep --quiet --fixed-strings 'Check failed: jit_page.has_value()' "$RUNNER_TEMP/test-all.log" && npm run test:all
+                  }
