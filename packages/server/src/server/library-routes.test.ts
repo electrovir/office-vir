@@ -228,6 +228,82 @@ describe('libraryRoutes', () => {
             );
         });
     });
+    it('refuses new names with a # or ?, but still renames a folder that has one', async () => {
+        await withTestServer(async (testServer) => {
+            await mkdir(join(testServer.documentsDir, 'C#'));
+            await writeFile(join(testServer.documentsDir, 'notes.md'), '');
+            const headers = await logInAlice(testServer);
+            const request = {
+                testServer,
+                headers,
+            };
+
+            const refusal = await fetch(
+                buildRouteUrl({
+                    testServer,
+                    route: AppRoute.CreateDocument,
+                }),
+                {
+                    method: HttpMethod.Post,
+                    headers,
+                    body: JSON.stringify({
+                        name: 'why?.md',
+                    }),
+                },
+            );
+            const statuses = {
+                createDocument: refusal.status,
+                createFolder: await postName({
+                    ...request,
+                    route: AppRoute.CreateFolder,
+                    name: 'F#',
+                }),
+                upload: await upload({
+                    ...request,
+                    name: 'C# notes.md',
+                    contents: '',
+                }),
+                moveToReserved: await postJson({
+                    ...request,
+                    route: AppRoute.Move,
+                    body: {
+                        from: 'notes.md',
+                        to: 'C#/notes.md',
+                    },
+                }),
+                renameReserved: await postJson({
+                    ...request,
+                    route: AppRoute.Move,
+                    body: {
+                        from: 'C#',
+                        to: 'C sharp',
+                    },
+                }),
+            };
+
+            assert.deepEquals(
+                {
+                    statuses,
+                    message: await refusal.text(),
+                    files: await listDocumentsDir(testServer),
+                },
+                {
+                    statuses: {
+                        createDocument: HttpStatus.BadRequest,
+                        createFolder: HttpStatus.BadRequest,
+                        upload: HttpStatus.BadRequest,
+                        moveToReserved: HttpStatus.BadRequest,
+                        renameReserved: HttpStatus.NoContent,
+                    },
+                    message: "'why?.md' can't be used because names can't contain # or ?.",
+                    files: [
+                        'C sharp',
+                        'notes.md',
+                    ],
+                },
+            );
+        });
+    });
     it('uploads a document without replacing one or leaving a partial file', async () => {
         await withTestServer(async (testServer) => {
             await writeFile(join(testServer.documentsDir, 'taken.docx'), 'original');

@@ -28,6 +28,7 @@ import {
     type RouteDefinition,
 } from './app-route.js';
 import {
+    assertNoReservedCharacter,
     Editor,
     findDocumentFormat,
     findImageContentType,
@@ -196,19 +197,22 @@ async function listMarkdownDocuments({
 }
 
 /**
- * Stores a new document, image, or folder and records `userName` as its creator. `write` stores it,
- * and gives the path it is stored at.
+ * Stores a new document, image, or folder and records `userName` as its creator, refusing a name
+ * that nothing new may have. `write` stores it, and gives the path it is stored at.
  */
 async function createEntry({
+    rawPath,
     userName,
     fileRecords,
     write,
 }: Readonly<
     SelectFrom<RouteContext, {fileRecords: true}> &
         SelectFrom<AccessGrant[RouteAccess.Session], {userName: true}> & {
+            rawPath: string;
             write: () => Promise<string>;
         }
 >) {
+    assertNoReservedCharacter(rawPath);
     await fileRecords.record({
         path: await write(),
         userName,
@@ -287,6 +291,7 @@ export const libraryRoutes = {
                 shape: postRequestShapes[AppRoute.CreateDocument],
             });
             await createEntry({
+                rawPath: body.name,
                 userName,
                 fileRecords,
                 async write() {
@@ -312,6 +317,7 @@ export const libraryRoutes = {
                 ).name,
             );
             await createEntry({
+                rawPath: name,
                 userName,
                 fileRecords,
                 async write() {
@@ -328,6 +334,7 @@ export const libraryRoutes = {
         async handle({request, response, url, documentsDir, userName, fileRecords}) {
             assertPost(request);
             await createEntry({
+                rawPath: url.searchParams.get('name') || '',
                 userName,
                 fileRecords,
                 async write() {
@@ -426,6 +433,7 @@ export const libraryRoutes = {
             });
             const from = readSafePath(body.from);
             const to = readSafePath(body.to);
+            assertNoReservedCharacter(to);
             const stats = await wrapFileErrors(from, () => lstat(join(documentsDir, from)));
             if (
                 stats.isFile() &&

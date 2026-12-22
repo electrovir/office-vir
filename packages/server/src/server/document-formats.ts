@@ -119,6 +119,27 @@ export function isStoredFile(name: string) {
 }
 
 /**
+ * Whether `path` has a `#` or `?`. `extractExtension` reads those as the start of a URL's hash or
+ * query, so it finds no extension on a file with one anywhere in its path.
+ */
+export function hasReservedCharacter(path: string) {
+    return /[#?]/.test(path);
+}
+
+/**
+ * Throws a 400 when nothing new may be stored at `path` because it {@link hasReservedCharacter}.
+ * Only for new paths: a folder that already has such a name must stay possible to rename or trash.
+ */
+export function assertNoReservedCharacter(path: string) {
+    if (hasReservedCharacter(path)) {
+        throw new RequestError({
+            status: HttpStatus.BadRequest,
+            message: `'${path}' can't be used because names can't contain # or ?.`,
+        });
+    }
+}
+
+/**
  * `rawPath` as a path inside the documents folder, such as `taxes/2026.xlsx`, or `undefined` when
  * it could reach outside it or into a hidden file: an absolute path, an empty or `..` segment, any
  * segment that starts with a dot, or any segment with a backslash.

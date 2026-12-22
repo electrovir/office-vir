@@ -59,8 +59,10 @@ import {
 import {type libraryShape} from '../library-api.js';
 import {AppRoute} from '../server/app-route.js';
 import {
+    assertNoReservedCharacter,
     DocumentExtension,
     findImageContentType,
+    hasReservedCharacter,
     ImageExtension,
     isStoredFile,
 } from '../server/document-formats.js';
@@ -753,12 +755,19 @@ export const OfficeVirHome = defineElement<{
         }
         async function upload(files: ReadonlyArray<File>) {
             await runAction(async () => {
-                const unsupported = files.filter((file) => !isStoredFile(file.name));
+                const unsupported = files.filter((file) => {
+                    /**
+                     * A name with # or ? reads as having no extension, so leave it to
+                     * `assertNoReservedCharacter`, which says what is wrong with it.
+                     */
+                    return !isStoredFile(file.name) && !hasReservedCharacter(file.name);
+                });
                 const errors = [
                     ...(await awaitedBlockingMap(
-                        files.filter((file) => isStoredFile(file.name)),
+                        files.filter((file) => !unsupported.includes(file)),
                         async (file) => {
                             try {
+                                assertNoReservedCharacter(file.name);
                                 await uploadFile({
                                     file,
                                     name: joinPath({
@@ -1175,7 +1184,11 @@ export const OfficeVirHome = defineElement<{
                 },
                 ...(state.library?.folders || [])
                     .filter((folder) => {
-                        return folder !== dialog.path && !folder.startsWith(`${dialog.path}/`);
+                        return (
+                            folder !== dialog.path &&
+                            !folder.startsWith(`${dialog.path}/`) &&
+                            !hasReservedCharacter(folder)
+                        );
                     })
                     .toSorted()
                     .map((folder) => {
