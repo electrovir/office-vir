@@ -16,6 +16,7 @@ import {
     ServerStart,
     type serverStartShape,
 } from '../launcher/launcher-ipc.js';
+import {PathMap} from '../util/path-map.js';
 import {createAuthClient} from './auth.js';
 import {startConverterProcess} from './converter-process.js';
 import {lockDataDir, lockDir} from './data-dir-lock.js';
@@ -157,7 +158,7 @@ export async function startServer({dataDir, port, httpsCertPath}: Readonly<Serve
             secrets,
             dataDir,
         }),
-        editingSessions: new Map(),
+        editingSessions: new PathMap(),
         internalOrigin,
         secureContext: httpsCertPath
             ? createSecureContext({

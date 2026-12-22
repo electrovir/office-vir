@@ -1,10 +1,10 @@
 import {check} from '@augment-vir/assert';
 import {HttpStatus, type SelectFrom} from '@augment-vir/common';
 import {stat} from 'node:fs/promises';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {SaveRefusal} from '../save-refusal.js';
 import {userRoles} from '../user-role.js';
-import {listParentFolders} from '../util/list-parent-folders.js';
+import {findPathSpelling, toPathKey} from '../util/path-key.js';
 import {type AccessGrant, RequestError, type RouteAccess, type RouteContext} from './app-route.js';
 import {listSafeEntries} from './safe-entries.js';
 import {listUsers} from './users.js';
@@ -14,8 +14,9 @@ type FileUser = Readonly<
 >;
 
 /**
- * Which of `paths`, the documents folder's entries, the user may not change. A folder that holds
- * anything they may not change is one of them, since moving or trashing it would change that too.
+ * Which of `paths`, all of the documents folder's entries, the user may not change. A folder that
+ * holds anything they may not change is one of them, since moving or trashing it would change that
+ * too.
  */
 export async function findReadOnlyPaths({
     paths,
@@ -26,20 +27,24 @@ export async function findReadOnlyPaths({
     if (userRoles[userRole].canModifyEveryFile) {
         return new Set();
     }
-    const createdPaths = new Set(await fileRecords.listPathsCreatedBy(userName));
-    return new Set(
-        paths.flatMap((path) => {
-            return createdPaths.has(path)
-                ? []
-                : [
-                      path,
-                      ...listParentFolders(path),
-                  ];
-        }),
-    );
+    const createdKeys = new Set(await fileRecords.listPathKeysCreatedBy(userName));
+    const readOnlyPaths = new Set<string>();
+    /** In reverse order, what is inside a folder comes before it, so each only marks its parent. */
+    paths
+        .toSorted()
+        .toReversed()
+        .forEach((path) => {
+            if (readOnlyPaths.has(path) || !createdKeys.has(toPathKey(path))) {
+                readOnlyPaths.add(path);
+                readOnlyPaths.add(dirname(path));
+            }
+        });
+    /** The documents folder itself. */
+    readOnlyPaths.delete('.');
+    return readOnlyPaths;
 }
 
-/** Whether the user may change the document or folder `path`. */
+/** Whether the user may change the document or folder that `path` names in any letter case. */
 export async function canModifyPath({
     path,
     documentsDir,
@@ -49,18 +54,18 @@ export async function canModifyPath({
         return true;
     }
     const paths = (await listSafeEntries(documentsDir)).map((entry) => entry.path);
+    const listedPath = findPathSpelling({
+        path,
+        paths,
+    });
     return (
-        /**
-         * `findReadOnlyPaths` only names listed entries, but a file system that ignores letter case
-         * also finds an entry under names that aren't listed.
-         */
-        paths.includes(path) &&
+        !!listedPath &&
         !(
             await findReadOnlyPaths({
                 ...user,
                 paths,
             })
-        ).has(path)
+        ).has(listedPath)
     );
 }
 

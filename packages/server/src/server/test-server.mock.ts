@@ -9,6 +9,7 @@ import {join} from 'node:path';
 import {buildUrl, UrlEncoding} from 'url-vir';
 import {DataEntry} from '../file-paths.js';
 import {type UserRole} from '../user-role.js';
+import {PathMap} from '../util/path-map.js';
 import {AppRoute, type EditingSession} from './app-route.js';
 import {createAuthClient} from './auth.js';
 import {createFileRecords} from './file-records.js';
@@ -31,7 +32,7 @@ async function startTestServer() {
         secrets,
         dataDir,
     });
-    const editingSessions = new Map<string, EditingSession>();
+    const editingSessions = new PathMap<EditingSession>();
     const database = new PGlite();
     const markdownLinks = await createMarkdownLinkIndex(database);
     const fileRecords = await createFileRecords(database);

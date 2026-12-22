@@ -4,6 +4,7 @@ import {
     convertByteSize,
     createUuidV4,
     HttpStatus,
+    PromiseQueue,
     removeDuplicates,
     type SelectFrom,
     wrapInTry,
@@ -18,7 +19,7 @@ import {limitByteSize} from 'update-vir';
 import {DataEntry, newFileTemplateDir} from '../file-paths.js';
 import {type libraryShape} from '../library-api.js';
 import {postRequestShapes} from '../post-request-shapes.js';
-import {isPathWithin} from '../util/path-key.js';
+import {isPathWithin, toPathKey} from '../util/path-key.js';
 import {
     type AccessGrant,
     AppRoute,
@@ -179,8 +180,17 @@ async function listMarkdownDocuments({
 }
 
 /**
+ * Everything that adds, moves, or trashes a file or folder runs here, one at a time, so its record
+ * always matches it. A disk that is case sensitive would otherwise let two requests take one name
+ * in two letter cases, and the second would become the creator of the first one's file. Never wait
+ * for a request's body in here, since a slow one would hold up everyone else.
+ */
+const namingQueue = new PromiseQueue();
+
+/**
  * Stores a new document, image, or folder and records `userName` as its creator, refusing a name
- * that nothing new may have. `write` stores it, and gives the path it is stored at.
+ * that nothing new may have. `write` resolves the name, stores the entry, and gives the path it is
+ * stored at. It runs in {@link namingQueue}.
  */
 async function createEntry({
     rawPath,
@@ -195,9 +205,11 @@ async function createEntry({
         }
 >) {
     assertNoReservedCharacter(rawPath);
-    await fileRecords.record({
-        path: await write(),
-        userName,
+    await namingQueue.add(async () => {
+        await fileRecords.record({
+            path: await write(),
+            userName,
+        });
     });
 }
 
@@ -227,13 +239,14 @@ export const libraryRoutes = {
             userRole,
             fileRecords,
         }) {
-            const paths = await listSafeEntries(documentsDir);
+            const entries = await listSafeEntries(documentsDir);
+            const reachableEntries = entries.filter(({isShadowed}) => !isShadowed);
             const openDocuments = listOpenDocuments({
                 editingSessions,
                 markdownSessions,
             });
             const documents = await Promise.all(
-                paths
+                reachableEntries
                     .filter(({entry, path}) => {
                         return entry.isFile() && isStoredFile(path);
                     })
@@ -245,18 +258,22 @@ export const libraryRoutes = {
                                 name: path,
                                 modifiedAt: stats.mtimeMs,
                                 userNames: removeDuplicates(
-                                    openDocuments.find(({name}) => name === path)?.userNames || [],
+                                    openDocuments.find(({name}) => {
+                                        return toPathKey(name) === toPathKey(path);
+                                    })?.userNames || [],
                                 ),
                             }
                         );
                     }),
             );
             sendJson(response, {
-                folders: paths.filter(({entry}) => entry.isDirectory()).map(({path}) => path),
+                folders: reachableEntries
+                    .filter(({entry}) => entry.isDirectory())
+                    .map(({path}) => path),
                 documents: documents.filter(check.isTruthy),
                 readOnlyPaths: [
                     ...(await findReadOnlyPaths({
-                        paths: paths.map(({path}) => path),
+                        paths: entries.map(({path}) => path),
                         userName,
                         userRole,
                         fileRecords,
@@ -293,20 +310,19 @@ export const libraryRoutes = {
     [AppRoute.CreateFolder]: {
         access: RouteAccess.Session,
         async handle({request, response, documentsDir, userName, fileRecords}) {
-            const name = await readRequestedPath({
-                documentsDir,
-                rawPath: (
-                    await readJsonRequest({
-                        request,
-                        shape: postRequestShapes[AppRoute.CreateFolder],
-                    })
-                ).name,
+            const body = await readJsonRequest({
+                request,
+                shape: postRequestShapes[AppRoute.CreateFolder],
             });
             await createEntry({
-                rawPath: name,
+                rawPath: body.name,
                 userName,
                 fileRecords,
                 async write() {
+                    const name = await readRequestedPath({
+                        documentsDir,
+                        rawPath: body.name,
+                    });
                     await wrapFileErrors(name, () => mkdir(join(documentsDir, name)));
                     return name;
                 },
@@ -319,70 +335,76 @@ export const libraryRoutes = {
         access: RouteAccess.Session,
         async handle({request, response, url, documentsDir, userName, fileRecords}) {
             assertPost(request);
-            await createEntry({
-                rawPath: url.searchParams.get('name') || '',
-                userName,
-                fileRecords,
-                async write() {
-                    const name = await readStoredFileName({
-                        documentsDir,
-                        url,
-                    });
-                    const imageContentType = findImageContentType(name);
-                    const maxSize = imageContentType ? maxImageSize : maxDocumentSize;
-                    if (
-                        Number(request.headers['content-length']) >
-                        convertByteSize(maxSize, {
-                            bytes: true,
-                        }).bytes
-                    ) {
-                        throw new RequestError({
-                            status: HttpStatus.PayloadTooLarge,
-                            message: `'${name}' is too large.`,
-                        });
-                    }
-                    /** Hidden, so the documents list skips it until it is complete. */
-                    const temporaryPath = join(
-                        documentsDir,
-                        dirname(name),
-                        `.upload-${createUuidV4()}`,
+            const requestedName = await readStoredFileName({
+                documentsDir,
+                url,
+            });
+            const imageContentType = findImageContentType(requestedName);
+            const maxSize = imageContentType ? maxImageSize : maxDocumentSize;
+            if (
+                Number(request.headers['content-length']) >
+                convertByteSize(maxSize, {
+                    bytes: true,
+                }).bytes
+            ) {
+                throw new RequestError({
+                    status: HttpStatus.PayloadTooLarge,
+                    message: `'${requestedName}' is too large.`,
+                });
+            }
+            /** Hidden, so the documents list skips it until it is complete. */
+            const temporaryPath = join(
+                documentsDir,
+                dirname(requestedName),
+                `.upload-${createUuidV4()}`,
+            );
+            try {
+                await wrapFileErrors(requestedName, async () => {
+                    await pipeline(
+                        limitByteSize({
+                            chunks: request,
+                            maxSize,
+                            tooLargeMessage: `'${requestedName}' is too large.`,
+                        }),
+                        createWriteStream(temporaryPath, {
+                            flags: 'wx',
+                        }),
                     );
-                    try {
-                        await wrapFileErrors(name, async () => {
-                            await pipeline(
-                                limitByteSize({
-                                    chunks: request,
-                                    maxSize,
-                                    tooLargeMessage: `'${name}' is too large.`,
-                                }),
-                                createWriteStream(temporaryPath, {
-                                    flags: 'wx',
-                                }),
-                            );
-                            if (
-                                imageContentType &&
-                                imageContentType !==
-                                    sniffImageContentType(await readFileHead(temporaryPath))
-                            ) {
-                                throw new RequestError({
-                                    status: HttpStatus.UnsupportedMediaType,
-                                    message: `'${name}' does not hold the kind of image its name says.`,
-                                });
-                            }
+                });
+                if (
+                    imageContentType &&
+                    imageContentType !== sniffImageContentType(await readFileHead(temporaryPath))
+                ) {
+                    throw new RequestError({
+                        status: HttpStatus.UnsupportedMediaType,
+                        message: `'${requestedName}' does not hold the kind of image its name says.`,
+                    });
+                }
+                await createEntry({
+                    rawPath: requestedName,
+                    userName,
+                    fileRecords,
+                    async write() {
+                        /** Again, since another request may have taken the name during the upload. */
+                        const name = await readStoredFileName({
+                            documentsDir,
+                            url,
+                        });
+                        await wrapFileErrors(name, () => {
                             /**
                              * Unlike `rename`, `link` refuses to replace a document that has this
                              * name.
                              */
-                            await link(temporaryPath, join(documentsDir, name));
+                            return link(temporaryPath, join(documentsDir, name));
                         });
-                    } finally {
-                        await rm(temporaryPath, {
-                            force: true,
-                        });
-                    }
-                    return name;
-                },
-            });
+                        return name;
+                    },
+                });
+            } finally {
+                await rm(temporaryPath, {
+                    force: true,
+                });
+            }
             response.writeHead(HttpStatus.NoContent).end();
         },
     },
@@ -423,108 +445,108 @@ export const libraryRoutes = {
                 request,
                 shape: postRequestShapes[AppRoute.Move],
             });
-            const from = await readRequestedPath({
-                documentsDir,
-                rawPath: body.from,
-            });
-            const resolvedTo = await readRequestedPath({
-                documentsDir,
-                rawPath: body.to,
-            });
-            /** The new name already reaches the entry being renamed, so take the requested case. */
-            const to = resolvedTo === from ? join(dirname(from), basename(body.to)) : resolvedTo;
-            assertNoReservedCharacter(to);
-            const stats = await wrapFileErrors(from, () => lstat(join(documentsDir, from)));
-            if (stats.isFile() && findFileExtension(from) !== findFileExtension(to)) {
-                throw new RequestError({
-                    status: HttpStatus.BadRequest,
-                    message: `'${to}' must keep the '${findFileExtension(from)}' extension.`,
+            await namingQueue.add(async () => {
+                const from = await readRequestedPath({
+                    documentsDir,
+                    rawPath: body.from,
                 });
-            } else if (
-                stats.isDirectory() &&
-                resolvedTo !== from &&
-                isPathWithin({
-                    path: to,
-                    parent: from,
-                })
-            ) {
-                throw new RequestError({
-                    status: HttpStatus.BadRequest,
-                    message: `'${from}' can't move inside itself.`,
+                const resolvedTo = await readRequestedPath({
+                    documentsDir,
+                    rawPath: body.to,
                 });
-            }
-            await assertCanModifyPath({
-                path: from,
-                documentsDir,
-                userName,
-                userRole,
-                fileRecords,
-            });
-            assertNotOpen({
-                path: from,
-                editingSessions,
-                markdownSessions,
-            });
-            /** Before the move, while each link still resolves to its file. */
-            await markdownSessions.flush();
-            await markdownLinks.refresh(documentsDir);
-            const linkedDocuments = await markdownLinks.findDocumentsAffectedByMove(from);
-            if (resolvedTo === from && to !== from) {
-                /**
-                 * On a file system that ignores letter case, `link` and the folder check below
-                 * would both refuse the new name, since it is the entry being renamed.
-                 */
-                await rename(join(documentsDir, from), join(documentsDir, to));
-            } else if (stats.isFile()) {
-                await wrapFileErrors(to, async () => {
-                    /** Unlike `rename`, `link` refuses to replace a document that has this name. */
-                    await link(join(documentsDir, from), join(documentsDir, to));
-                    await rm(join(documentsDir, from));
-                });
-            } else {
-                /** `link` can't move a folder, so two moves to one new name can still collide. */
-                if (
-                    await wrapInTry(() => lstat(join(documentsDir, to)), {
-                        fallbackValue: undefined,
+                /** The new name already reaches the entry being renamed, so take the requested case. */
+                const to =
+                    resolvedTo === from ? join(dirname(from), basename(body.to)) : resolvedTo;
+                assertNoReservedCharacter(to);
+                const stats = await wrapFileErrors(from, () => lstat(join(documentsDir, from)));
+                if (stats.isFile() && findFileExtension(from) !== findFileExtension(to)) {
+                    throw new RequestError({
+                        status: HttpStatus.BadRequest,
+                        message: `'${to}' must keep the '${findFileExtension(from)}' extension.`,
+                    });
+                } else if (
+                    stats.isDirectory() &&
+                    resolvedTo !== from &&
+                    isPathWithin({
+                        path: to,
+                        parent: from,
                     })
                 ) {
                     throw new RequestError({
-                        status: HttpStatus.Conflict,
-                        message: `'${to}' already exists.`,
+                        status: HttpStatus.BadRequest,
+                        message: `'${from}' can't move inside itself.`,
                     });
                 }
-                await wrapFileErrors(to, () => {
-                    return rename(join(documentsDir, from), join(documentsDir, to));
+                await assertCanModifyPath({
+                    path: from,
+                    documentsDir,
+                    userName,
+                    userRole,
+                    fileRecords,
                 });
-            }
-            await fileRecords.move({
-                from,
-                to,
-            });
-            forgetSessions({
-                path: from,
-                editingSessions,
-            });
-            await Promise.all(
-                (
-                    await listMarkdownDocuments({
-                        path: to,
-                        filePath: join(documentsDir, to),
-                        isDirectory: stats.isDirectory(),
-                    })
-                ).map(async (name) => {
-                    await markdownSessions.moveHistory({
-                        from: `${from}${name.slice(to.length)}`,
-                        to: name,
+                assertNotOpen({
+                    path: from,
+                    editingSessions,
+                    markdownSessions,
+                });
+                /** Before the move, while each link still resolves to its file. */
+                await markdownSessions.flush();
+                await markdownLinks.refresh(documentsDir);
+                const linkedDocuments = await markdownLinks.findDocumentsAffectedByMove(from);
+                const isCaseChange = resolvedTo === from && to !== from;
+                if (stats.isFile() && !isCaseChange) {
+                    await wrapFileErrors(to, async () => {
+                        /** Unlike `rename`, `link` refuses to replace a document that has this name. */
+                        await link(join(documentsDir, from), join(documentsDir, to));
+                        await rm(join(documentsDir, from));
                     });
-                }),
-            );
-            await rewriteMovedLinks({
-                documentNames: linkedDocuments,
-                from,
-                to,
-                documentsDir,
-                markdownSessions,
+                } else {
+                    const existing = await wrapInTry(() => lstat(join(documentsDir, to)), {
+                        fallbackValue: undefined,
+                    });
+                    /**
+                     * `rename` would replace what has this name. On a disk that ignores letter
+                     * case, a new letter case finds the entry being renamed.
+                     */
+                    if (existing && !(isCaseChange && existing.ino === stats.ino)) {
+                        throw new RequestError({
+                            status: HttpStatus.Conflict,
+                            message: `'${to}' already exists.`,
+                        });
+                    }
+                    await wrapFileErrors(to, () => {
+                        return rename(join(documentsDir, from), join(documentsDir, to));
+                    });
+                }
+                await fileRecords.move({
+                    from,
+                    to,
+                });
+                forgetSessions({
+                    path: from,
+                    editingSessions,
+                });
+                await Promise.all(
+                    (
+                        await listMarkdownDocuments({
+                            path: to,
+                            filePath: join(documentsDir, to),
+                            isDirectory: stats.isDirectory(),
+                        })
+                    ).map(async (name) => {
+                        await markdownSessions.moveHistory({
+                            from: `${from}${name.slice(to.length)}`,
+                            to: name,
+                        });
+                    }),
+                );
+                await rewriteMovedLinks({
+                    documentNames: linkedDocuments,
+                    from,
+                    to,
+                    documentsDir,
+                    markdownSessions,
+                });
             });
             response.writeHead(HttpStatus.NoContent).end();
         },
@@ -543,52 +565,53 @@ export const libraryRoutes = {
             userRole,
             fileRecords,
         }) {
-            const name = await readRequestedPath({
-                documentsDir,
-                rawPath: (
-                    await readJsonRequest({
-                        request,
-                        shape: postRequestShapes[AppRoute.Trash],
-                    })
-                ).name,
+            const body = await readJsonRequest({
+                request,
+                shape: postRequestShapes[AppRoute.Trash],
             });
-            const stats = await wrapFileErrors(name, () => lstat(join(documentsDir, name)));
-            await assertCanModifyPath({
-                path: name,
-                documentsDir,
-                userName,
-                userRole,
-                fileRecords,
+            await namingQueue.add(async () => {
+                const name = await readRequestedPath({
+                    documentsDir,
+                    rawPath: body.name,
+                });
+                const stats = await wrapFileErrors(name, () => lstat(join(documentsDir, name)));
+                await assertCanModifyPath({
+                    path: name,
+                    documentsDir,
+                    userName,
+                    userRole,
+                    fileRecords,
+                });
+                assertNotOpen({
+                    path: name,
+                    editingSessions,
+                    markdownSessions,
+                });
+                const trashPath = join(
+                    dataDir,
+                    DataEntry.Trash,
+                    getNowInIsoString().replaceAll(':', '-'),
+                    name,
+                );
+                await mkdir(dirname(trashPath), {
+                    recursive: true,
+                });
+                await rename(join(documentsDir, name), trashPath);
+                await fileRecords.forget(name);
+                forgetSessions({
+                    path: name,
+                    editingSessions,
+                });
+                await Promise.all(
+                    (
+                        await listMarkdownDocuments({
+                            path: name,
+                            filePath: trashPath,
+                            isDirectory: stats.isDirectory(),
+                        })
+                    ).map((documentName) => markdownSessions.forgetHistory(documentName)),
+                );
             });
-            assertNotOpen({
-                path: name,
-                editingSessions,
-                markdownSessions,
-            });
-            const trashPath = join(
-                dataDir,
-                DataEntry.Trash,
-                getNowInIsoString().replaceAll(':', '-'),
-                name,
-            );
-            await mkdir(dirname(trashPath), {
-                recursive: true,
-            });
-            await rename(join(documentsDir, name), trashPath);
-            await fileRecords.forget(name);
-            forgetSessions({
-                path: name,
-                editingSessions,
-            });
-            await Promise.all(
-                (
-                    await listMarkdownDocuments({
-                        path: name,
-                        filePath: trashPath,
-                        isDirectory: stats.isDirectory(),
-                    })
-                ).map((documentName) => markdownSessions.forgetHistory(documentName)),
-            );
             response.writeHead(HttpStatus.NoContent).end();
         },
     },

@@ -1,5 +1,6 @@
 import {assertWrap} from '@augment-vir/assert';
 import type {PGlite} from '@electric-sql/pglite';
+import {type PathKey, toPathKey} from '../util/path-key.js';
 import {createDatabaseQuery} from './database-query.js';
 
 /**
@@ -9,6 +10,9 @@ import {createDatabaseQuery} from './database-query.js';
  *
  * An entry that was put in the documents folder some other way has no known creator, and no record
  * until an editor opens it.
+ *
+ * Every letter case of a path has the one record, so paths are stored as {@link toPathKey} gives
+ * them.
  *
  * Its table is in its own schema, away from the tables DocService keeps in the same database.
  */
@@ -25,8 +29,8 @@ export async function createFileRecords(database: PGlite) {
     /** Forgets `path` and, when it is a folder, everything inside it. */
     async function forget(path: string) {
         await query('DELETE FROM office_vir.files WHERE path = $1 OR starts_with(path, $2)', [
-            path,
-            `${path}/`,
+            toPathKey(path),
+            `${toPathKey(path)}/`,
         ]);
     }
 
@@ -37,21 +41,26 @@ export async function createFileRecords(database: PGlite) {
             await query(
                 'INSERT INTO office_vir.files (path, user_name) VALUES ($1, $2) ON CONFLICT (path) DO UPDATE SET id = EXCLUDED.id, user_name = EXCLUDED.user_name',
                 [
-                    path,
+                    toPathKey(path),
                     userName,
                 ],
             );
         },
         /** Carries the records of `from`, and of everything inside it, over to its new path. */
         async move({from, to}: Readonly<{from: string; to: string}>) {
+            const fromKey = toPathKey(from);
+            const toKey = toPathKey(to);
+            if (fromKey === toKey) {
+                return;
+            }
             /** Left behind by an entry that was deleted outside of office-vir. */
             await forget(to);
             await query(
                 'UPDATE office_vir.files SET path = $2 || substr(path, length($1) + 1) WHERE path = $1 OR starts_with(path, $3)',
                 [
-                    from,
-                    to,
-                    `${from}/`,
+                    fromKey,
+                    toKey,
+                    `${fromKey}/`,
                 ],
             );
         },
@@ -61,9 +70,10 @@ export async function createFileRecords(database: PGlite) {
                 userName,
             ]);
         },
-        async listPathsCreatedBy(userName: string) {
+        /** The {@link toPathKey key} of each path that `userName` created. */
+        async listPathKeysCreatedBy(userName: string) {
             return (
-                await query<{path: string}>(
+                await query<{path: PathKey}>(
                     'SELECT path FROM office_vir.files WHERE user_name = $1 ORDER BY path',
                     [
                         userName,
@@ -77,7 +87,7 @@ export async function createFileRecords(database: PGlite) {
                 /** `DO NOTHING` would return no row for a file that already has an id. */
                 'INSERT INTO office_vir.files (path) VALUES ($1) ON CONFLICT (path) DO UPDATE SET path = EXCLUDED.path RETURNING id',
                 [
-                    path,
+                    toPathKey(path),
                 ],
             );
             return assertWrap.isDefined(row).id;
@@ -86,7 +96,7 @@ export async function createFileRecords(database: PGlite) {
             const [row] = await query<{id: string}>(
                 'SELECT id FROM office_vir.files WHERE path = $1',
                 [
-                    path,
+                    toPathKey(path),
                 ],
             );
             return row?.id;

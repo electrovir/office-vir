@@ -9,7 +9,7 @@ import {
 import {describe, it} from '@augment-vir/test';
 import {PGlite} from '@electric-sql/pglite';
 import {once} from 'node:events';
-import {chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {createServer, Server} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -23,6 +23,7 @@ import {DataEntry} from '../file-paths.js';
 import {markdownSocketRoute, markdownTextName} from '../markdown-socket-route.js';
 import {SaveRefusal} from '../save-refusal.js';
 import {UserRole} from '../user-role.js';
+import {PathMap} from '../util/path-map.js';
 import {AppRoute} from './app-route.js';
 import {createAuthClient} from './auth.js';
 import {createFileRecords, type FileRecords} from './file-records.js';
@@ -76,7 +77,7 @@ async function withRoutedServer(
                 secrets: await ensureSecrets(dataDir),
                 dataDir,
             }),
-            editingSessions: new Map(),
+            editingSessions: new PathMap(),
             markdownLinks: await createMarkdownLinkIndex(new PGlite()),
             fileRecords,
             secureContext: undefined,
@@ -507,6 +508,54 @@ describe('markdown editor WebSocket', () => {
                     file: 'edited start\noffline\n',
                 },
             );
+        });
+    });
+    it('keeps editors together, and saves, when the letter case of an open file changes on disk', async () => {
+        await withRoutedServer(async ({origin, documentsDir, hasOpenDocuments, logIn}) => {
+            const cookie = await logIn();
+            const first = await connectEditor({
+                origin,
+                cookie,
+                name: 'notes.md',
+            });
+            await waitUntil(() => first.text.toJSON() === 'start\n');
+            await rename(join(documentsDir, 'notes.md'), join(documentsDir, 'NOTES.md'));
+            const second = await connectEditor({
+                origin,
+                cookie,
+                name: 'NOTES.md',
+            });
+            await waitUntil(() => second.text.toJSON() === 'start\n');
+            first.text.insert(0, 'edited ');
+            await waitUntil(() => second.text.toJSON() === 'edited start\n');
+            first.disconnect();
+            second.disconnect();
+            await waitUntil(() => !hasOpenDocuments());
+
+            assert.strictEquals(
+                await readFile(join(documentsDir, 'NOTES.md'), 'utf8'),
+                'edited start\n',
+            );
+        });
+    });
+    it("keeps an editor's text whole when it reconnects after the file's letter case changed", async () => {
+        await withRoutedServer(async ({origin, documentsDir, hasOpenDocuments, logIn}) => {
+            const editor = await connectEditor({
+                origin,
+                cookie: await logIn(),
+                name: 'notes.md',
+            });
+            await waitUntil(() => editor.text.toJSON() === 'start\n');
+            editor.provider.disconnect();
+            await waitUntil(() => !hasOpenDocuments());
+            await rename(join(documentsDir, 'notes.md'), join(documentsDir, 'NOTES.md'));
+
+            editor.provider.connect();
+            await waitUntil(() => editor.provider.synced);
+            editor.disconnect();
+            await waitUntil(() => !hasOpenDocuments());
+
+            assert.strictEquals(editor.text.toJSON(), 'start\n');
         });
     });
     it("keeps a viewer's text whole when it reconnects without having edited", async () => {

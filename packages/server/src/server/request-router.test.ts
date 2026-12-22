@@ -20,6 +20,7 @@ import type {Duplex} from 'node:stream';
 import {isServingOfficeVir} from 'office-vir';
 import {buildUrl, parseUrl} from 'url-vir';
 import {UserRole} from '../user-role.js';
+import {PathMap} from '../util/path-map.js';
 import {AppRoute} from './app-route.js';
 import {createAuthClient} from './auth.js';
 import {createFileRecords} from './file-records.js';
@@ -1286,7 +1287,7 @@ describe(installRequestRouting.name, () => {
                     secrets: await ensureSecrets(dataDir),
                     dataDir,
                 }),
-                editingSessions: new Map(),
+                editingSessions: new PathMap(),
                 markdownLinks: await createMarkdownLinkIndex(new PGlite()),
                 fileRecords: await createFileRecords(new PGlite()),
                 secureContext: undefined,

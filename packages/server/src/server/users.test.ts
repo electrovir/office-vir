@@ -228,7 +228,7 @@ describe(addUser.name, () => {
                 userRole: UserRole.Restricted,
             });
 
-            assert.deepEquals(await fileRecords.listPathsCreatedBy('bob'), []);
+            assert.deepEquals(await fileRecords.listPathKeysCreatedBy('bob'), []);
         });
     });
 });

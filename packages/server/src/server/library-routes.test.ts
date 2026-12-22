@@ -1,8 +1,14 @@
 import {assert, waitUntil} from '@augment-vir/assert';
-import {convertByteSize, getObjectTypedEntries, HttpMethod, HttpStatus} from '@augment-vir/common';
+import {
+    convertByteSize,
+    createArray,
+    getObjectTypedEntries,
+    HttpMethod,
+    HttpStatus,
+} from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
 import {once} from 'node:events';
-import {mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {type IncomingMessage, request} from 'node:http';
 import {join} from 'node:path';
 import {DataEntry} from '../file-paths.js';
@@ -92,6 +98,40 @@ async function upload({
     ).status;
 }
 
+/** Sends only the start of a body of `contentLength` bytes. */
+function startUpload({
+    testServer,
+    headers,
+    name,
+    contentLength,
+}: Readonly<{
+    testServer: TestServer;
+    headers: Readonly<Record<string, string>>;
+    name: string;
+    contentLength: number;
+}>) {
+    const partialUpload = request(
+        buildRouteUrl({
+            testServer,
+            route: AppRoute.Upload,
+            search: {
+                name,
+            },
+        }),
+        {
+            method: HttpMethod.Post,
+            headers: {
+                ...headers,
+                'content-length': contentLength,
+            },
+        },
+    );
+    /** A test that drops the connection gets that reported as an error. */
+    partialUpload.on('error', () => {});
+    partialUpload.write('partial');
+    return partialUpload;
+}
+
 /** Every file and folder in the documents folder, as sorted relative paths. */
 async function listDocumentsDir(testServer: TestServer) {
     return (
@@ -120,7 +160,7 @@ describe('libraryRoutes', () => {
                     await writeFile(join(testServer.documentsDir, name), '');
                 }),
             );
-            testServer.editingSessions.set('taxes/2026.xlsx', {
+            testServer.editingSessions.set('TAXES/2026.xlsx', {
                 fileId: 'id',
                 key: 'key',
                 hasEditor: true,
@@ -356,34 +396,9 @@ describe('libraryRoutes', () => {
     it('refuses an upload that is too large and cleans up one that stops partway', async () => {
         await withTestServer(async (testServer) => {
             const headers = await logInAlice(testServer);
-            /** Sends only the start of a body of `contentLength` bytes. */
-            function startUpload({
-                name,
-                contentLength,
-            }: Readonly<{name: string; contentLength: number}>) {
-                const upload = request(
-                    buildRouteUrl({
-                        testServer,
-                        route: AppRoute.Upload,
-                        search: {
-                            name,
-                        },
-                    }),
-                    {
-                        method: HttpMethod.Post,
-                        headers: {
-                            ...headers,
-                            'content-length': contentLength,
-                        },
-                    },
-                );
-                /** Dropping the connection below is reported as an error. */
-                upload.on('error', () => {});
-                upload.write('partial');
-                return upload;
-            }
-
             const tooLarge = startUpload({
+                testServer,
+                headers,
                 name: 'huge.docx',
                 contentLength:
                     convertByteSize(maxDocumentSize, {
@@ -396,6 +411,8 @@ describe('libraryRoutes', () => {
             tooLarge.destroy();
 
             const dropped = startUpload({
+                testServer,
+                headers,
                 name: 'dropped.docx',
                 contentLength: 1000,
             });
@@ -834,6 +851,167 @@ describe('libraryRoutes', () => {
             );
         });
     });
+    it('keeps the id and creator of a file whose letter case changes outside of office-vir', async () => {
+        await withTestServer(async (testServer) => {
+            await logInAlice(testServer);
+            const headers = await logInBob({
+                testServer,
+                userRole: UserRole.Restricted,
+            });
+            await postName({
+                testServer,
+                headers,
+                route: AppRoute.CreateDocument,
+                name: 'Notes.md',
+            });
+            const fileId = await testServer.fileRecords.ensureId('Notes.md');
+            await rename(
+                join(testServer.documentsDir, 'Notes.md'),
+                join(testServer.documentsDir, 'NOTES.md'),
+            );
+            const editPage = await fetchText({
+                testServer,
+                headers,
+                route: AppRoute.Edit,
+                search: {
+                    name: 'notes.md',
+                },
+            });
+
+            assert.deepEquals(
+                {
+                    opensRenamedFile: editPage.body.includes('data-name="NOTES.md"'),
+                    keepsId: editPage.body.includes(`data-file-id="${fileId}"`),
+                    isReadOnly: editPage.body.includes('data-read-only'),
+                },
+                {
+                    opensRenamedFile: true,
+                    keepsId: true,
+                    isReadOnly: false,
+                },
+            );
+        });
+    });
+    it('refuses an upload when its name is taken in another letter case before it finishes', async () => {
+        await withTestServer(async (testServer) => {
+            const aliceHeaders = await logInAlice(testServer);
+            const bobHeaders = await logInBob({
+                testServer,
+                userRole: UserRole.Restricted,
+            });
+            const bobUpload = startUpload({
+                testServer,
+                headers: bobHeaders,
+                name: 'Report.docx',
+                contentLength: 'partial'.length + 1,
+            });
+            await waitUntil(async () => (await readdir(testServer.documentsDir)).length === 1);
+            await postName({
+                testServer,
+                headers: aliceHeaders,
+                route: AppRoute.CreateDocument,
+                name: 'report.docx',
+            });
+            bobUpload.end('.');
+            const [bobResponse] = (await once(bobUpload, 'response')) satisfies unknown[] as [
+                IncomingMessage,
+            ];
+            bobResponse.resume();
+
+            assert.deepEquals(
+                {
+                    upload: bobResponse.statusCode,
+                    files: await listDocumentsDir(testServer),
+                    bobCreated: await testServer.fileRecords.listPathKeysCreatedBy('bob'),
+                },
+                {
+                    upload: HttpStatus.Conflict,
+                    files: ['report.docx'],
+                    bobCreated: [],
+                },
+            );
+        });
+    });
+    it('gives a name to one of two users who create it at once in different letter cases', async () => {
+        await withTestServer(async (testServer) => {
+            const aliceHeaders = await logInAlice(testServer);
+            const bobHeaders = await logInBob({
+                testServer,
+                userRole: UserRole.Restricted,
+            });
+            function create(name: string, headers: Parameters<typeof postName>[0]['headers']) {
+                return postName({
+                    testServer,
+                    headers,
+                    route: AppRoute.CreateDocument,
+                    name,
+                });
+            }
+            /** Several at once, since a single pair may happen not to overlap. */
+            const statuses = await createArray(5, async (index) => {
+                return (
+                    await Promise.all([
+                        create(`race${index}.md`, aliceHeaders),
+                        create(`RACE${index}.md`, bobHeaders),
+                    ])
+                ).toSorted();
+            });
+
+            assert.deepEquals(
+                {
+                    statuses,
+                    fileCount: (await listDocumentsDir(testServer)).length,
+                },
+                {
+                    statuses: createArray(5, () => {
+                        return [
+                            HttpStatus.NoContent,
+                            HttpStatus.Conflict,
+                        ];
+                    }),
+                    fileCount: 5,
+                },
+            );
+        });
+    });
+    it('shows one of two files that differ only by letter case, without replacing the other', async () => {
+        await withTestServer(async (testServer) => {
+            const headers = await logInAlice(testServer);
+            /** A disk that ignores letter case keeps only one of these. */
+            await writeFile(join(testServer.documentsDir, 'Notes.md'), 'first');
+            await writeFile(join(testServer.documentsDir, 'notes.md'), 'second');
+            const filesBefore = await listDocumentsDir(testServer);
+            const {documents} = await readLibrary({
+                testServer,
+                headers,
+            });
+            await postJson({
+                testServer,
+                headers,
+                route: AppRoute.Move,
+                body: {
+                    from: 'Notes.md',
+                    to: 'notes.md',
+                },
+            });
+
+            assert.deepEquals(
+                {
+                    documents,
+                    fileCount: (await listDocumentsDir(testServer)).length,
+                },
+                {
+                    documents: [
+                        {
+                            name: 'Notes.md',
+                            userNames: [],
+                        },
+                    ],
+                    fileCount: filesBefore.length,
+                },
+            );
+        });
+    });
     it('rewrites a link that spells the moved image in another letter case', async () => {
         await withTestServer(async (testServer) => {
             await mkdir(join(testServer.documentsDir, 'Pics'));
@@ -878,6 +1056,7 @@ describe('libraryRoutes', () => {
                 hasEditor: true,
                 userNames: [],
             });
+            await testServer.fileRecords.ensureId('taxes/2026.xlsx');
             const headers = await logInAlice(testServer);
             function trash(name: string) {
                 return postJson({
@@ -910,6 +1089,7 @@ describe('libraryRoutes', () => {
                         .map((path) => path.split('/').slice(1).join('/'))
                         .filter(Boolean)
                         .toSorted(),
+                    trashedFileId: await testServer.fileRecords.findId('taxes/2026.xlsx'),
                 },
                 {
                     statuses: [
@@ -926,6 +1106,7 @@ describe('libraryRoutes', () => {
                         'taxes',
                         'taxes/2026.xlsx',
                     ],
+                    trashedFileId: undefined,
                 },
             );
         });

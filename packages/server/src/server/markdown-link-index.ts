@@ -54,8 +54,9 @@ export async function createMarkdownLinkIndex(database: PGlite) {
             const stored = (
                 await Promise.all(
                     (await listSafeEntries(documentsDir))
-                        .filter(({entry, path}) => {
+                        .filter(({entry, path, isShadowed}) => {
                             return (
+                                !isShadowed &&
                                 entry.isFile() &&
                                 findDocumentFormat(path)?.editor === Editor.Markdown
                             );

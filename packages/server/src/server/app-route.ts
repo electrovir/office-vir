@@ -1,6 +1,7 @@
 import type {HttpStatus, MaybePromise} from '@augment-vir/common';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import type {UserRole} from '../user-role.js';
+import type {PathMap} from '../util/path-map.js';
 import type {AuthClient} from './auth.js';
 import type {FileRecords} from './file-records.js';
 import type {MarkdownLinkIndex} from './markdown-link-index.js';
@@ -66,7 +67,7 @@ export type RouteContext = {
     internalOrigin: string;
     authClient: AuthClient;
     /** Each document name's editing session, from the first editor page that opens it until it ends. */
-    editingSessions: Map<string, EditingSession>;
+    editingSessions: PathMap<EditingSession>;
     markdownSessions: MarkdownSessions;
     markdownLinks: MarkdownLinkIndex;
     fileRecords: FileRecords;

@@ -1,6 +1,6 @@
 import {assert} from '@augment-vir/assert';
 import {describe, it} from '@augment-vir/test';
-import {findPathSpelling, isPathWithin} from './path-key.js';
+import {findPathSpelling, findShadowedPaths, isPathWithin} from './path-key.js';
 
 describe(findPathSpelling.name, () => {
     it('matches every letter case and accent form of a path, and no other path', () => {
@@ -50,7 +50,7 @@ describe(findPathSpelling.name, () => {
             ],
         );
     });
-    it('prefers the exact spelling, then the first one in order', () => {
+    it('finds the first in order from every spelling when several differ only by case', () => {
         const paths = [
             'notes.md',
             'Notes.md',
@@ -68,9 +68,33 @@ describe(findPathSpelling.name, () => {
                 });
             }),
             [
+                'Notes.md',
+                'Notes.md',
+                'Notes.md',
+            ],
+        );
+    });
+});
+
+describe(findShadowedPaths.name, () => {
+    it('finds all but the first of the paths that differ only by case, and everything inside them', () => {
+        assert.deepEquals(
+            [
+                ...findShadowedPaths([
+                    'notes.md',
+                    'Notes.md',
+                    'taxes',
+                    'taxes/old',
+                    'taxes/old/only-here.md',
+                    'Taxes',
+                    'Taxes/old.md',
+                ]),
+            ],
+            [
                 'notes.md',
-                'Notes.md',
-                'Notes.md',
+                'taxes',
+                'taxes/old',
+                'taxes/old/only-here.md',
             ],
         );
     });

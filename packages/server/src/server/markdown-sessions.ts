@@ -6,7 +6,7 @@ import {createDecoder, peekVarUint, readVarUint, readVarUint8Array} from 'lib0/d
 import {simpleDiffString} from 'lib0/diff.js';
 import {createEncoder, toUint8Array, writeVarUint, writeVarUint8Array} from 'lib0/encoding.js';
 import {createHash} from 'node:crypto';
-import {mkdir, readFile, rename, rm} from 'node:fs/promises';
+import {mkdir, readFile, rename, rm, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {hasErrorCode} from 'office-vir';
 import type {RawData, WebSocket} from 'ws';
@@ -28,9 +28,12 @@ import {DataEntry} from '../file-paths.js';
 import type {TextEdit} from '../markdown-links.js';
 import {markdownTextName} from '../markdown-socket-route.js';
 import {SaveRefusal} from '../save-refusal.js';
+import {toPathKey} from '../util/path-key.js';
+import {PathMap} from '../util/path-map.js';
 import {replaceFile} from '../util/replace-file.js';
 import {findSaveRefusal} from './file-permissions.js';
 import type {FileRecords} from './file-records.js';
+import {readRequestedPath} from './requested-paths.js';
 
 /** The first number of every message in the Yjs WebSocket protocol, which `y-websocket` also uses. */
 enum MarkdownMessageType {
@@ -146,11 +149,14 @@ export function createMarkdownSessions({
     dataDir,
     fileRecords,
 }: Readonly<{documentsDir: string; dataDir: string; fileRecords: FileRecords}>) {
-    const openDocuments = new Map<string, OpenMarkdown>();
+    const openDocuments = new PathMap<OpenMarkdown>();
     const historyDir = join(dataDir, DataEntry.MarkdownHistory);
 
     function buildHistoryPath(name: string) {
-        return join(historyDir, `${createHash('sha256').update(name).digest('hex')}.yjs`);
+        return join(
+            historyDir,
+            `${createHash('sha256').update(toPathKey(name)).digest('hex')}.yjs`,
+        );
     }
 
     function scheduleSave(name: string, open: OpenMarkdown) {
@@ -203,8 +209,21 @@ export function createMarkdownSessions({
             const text = open.doc.getText(markdownTextName).toJSON();
             const history = encodeStateAsUpdate(open.doc);
             try {
+                /**
+                 * The letter case of its name may have changed on disk since it was opened. While
+                 * the opened spelling is still there, another one is a different file.
+                 */
+                const path = await stat(join(documentsDir, name)).then(
+                    () => name,
+                    async () => {
+                        return await readRequestedPath({
+                            documentsDir,
+                            rawPath: name,
+                        });
+                    },
+                );
                 const refusal = await findSaveRefusal({
-                    path: name,
+                    path,
                     fileId: open.fileId,
                     editorNames: unsavedEditors.length
                         ? [
@@ -237,7 +256,7 @@ export function createMarkdownSessions({
                     contents: history,
                 });
                 await replaceFile({
-                    filePath: join(documentsDir, name),
+                    filePath: join(documentsDir, path),
                     contents: text,
                 });
             } catch (error) {
