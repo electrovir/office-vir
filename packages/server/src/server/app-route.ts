@@ -11,7 +11,7 @@ export enum AppRoute {
     Root = '/',
     Login = '/login',
     Logout = '/logout',
-    List = '/documents/',
+    List = '/documents',
     Edit = '/documents/edit',
     File = '/documents/file',
     Callback = '/documents/callback',

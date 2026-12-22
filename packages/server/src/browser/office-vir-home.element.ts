@@ -16,7 +16,6 @@ import {
     listen,
     nothing,
 } from 'element-vir';
-import {parseUrl, UrlEncoding} from 'url-vir';
 import {
     LucideChevronDownIcon,
     LucideChevronRightIcon,
@@ -66,6 +65,7 @@ import {
     isStoredFile,
 } from '../server/document-formats.js';
 import {listParentFolders} from '../util/list-parent-folders.js';
+import {createFolderRouter} from './folder-router.js';
 import {
     buildRoute,
     fetchLibrary,
@@ -215,14 +215,6 @@ function openDocument(name: string) {
         {
             name,
         },
-    );
-}
-
-function readFolderFromUrl() {
-    return (
-        parseUrl(globalThis.location.href, {
-            encoding: UrlEncoding.Decode,
-        }).searchParams.folder?.[0] || ''
     );
 }
 
@@ -658,7 +650,10 @@ export const OfficeVirHome = defineElement<{
     state() {
         return {
             library: undefined satisfies Library | undefined as Library | undefined,
-            folder: readFolderFromUrl(),
+            folder: '',
+            folderRouter: undefined satisfies ReturnType<typeof createFolderRouter> | undefined as
+                | ReturnType<typeof createFolderRouter>
+                | undefined,
             view: readViewType(),
             /** The folders the list view shows the contents of below their own row. */
             expandedFolders: [] satisfies ReadonlyArray<string> as ReadonlyArray<string>,
@@ -700,19 +695,21 @@ export const OfficeVirHome = defineElement<{
                 },
             ).milliseconds,
         );
-        function readFolder() {
-            updateState({
-                folder: readFolderFromUrl(),
-            });
-        }
-        globalThis.addEventListener('popstate', readFolder);
+        const folderRouter = createFolderRouter({
+            onFolderChange(folder) {
+                updateState({
+                    folder,
+                });
+            },
+        });
         /** Follows the system's light or dark setting. */
         const themeClient = new ViraThemeClient();
         updateState({
+            folderRouter,
             removeListeners() {
                 themeClient.destroy();
                 globalThis.clearInterval(intervalId);
-                globalThis.removeEventListener('popstate', readFolder);
+                folderRouter.destroy();
             },
         });
         void refresh();
@@ -743,17 +740,8 @@ export const OfficeVirHome = defineElement<{
             }
         }
         function goToFolder(folder: string) {
-            globalThis.history.pushState(
-                undefined,
-                '',
-                folder
-                    ? buildRoute(AppRoute.List, {
-                          folder,
-                      })
-                    : AppRoute.List,
-            );
+            state.folderRouter?.goToFolder(folder);
             updateState({
-                folder,
                 search: '',
             });
         }

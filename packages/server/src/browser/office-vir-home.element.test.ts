@@ -5,6 +5,7 @@ import {describe, it} from '@augment-vir/test';
 import {mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
+import {parseUrl} from 'url-vir';
 import {AppRoute} from '../server/app-route.js';
 import {buildRouteUrl, logInAlice, logInBob, withTestServer} from '../server/test-server.mock.js';
 import {UserRole} from '../user-role.js';
@@ -382,6 +383,80 @@ describe('document dashboard', () => {
                         ownDialogs: 1,
                         isEditable: 'false',
                         imageButtons: 0,
+                    },
+                );
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+    it('keeps the open folder in the URL through back, forward, and reload', async () => {
+        await withTestServer(async (testServer) => {
+            /** Browsers encode the `'` that `encodeURIComponent` leaves alone. */
+            const folder = "Q&A's 100% 1+2";
+            await mkdir(join(testServer.documentsDir, folder));
+            await writeFile(join(testServer.documentsDir, folder, 'inside.md'), '');
+            await writeFile(join(testServer.documentsDir, 'top.md'), '');
+            const browser = await chromium.launch();
+            try {
+                const page = await browser.newPage({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                });
+                const listUrl = buildRouteUrl({
+                    testServer,
+                    route: AppRoute.List,
+                });
+                async function waitForDocument(name: string) {
+                    await page
+                        .locator('[data-test-id=document-row]', {
+                            hasText: name,
+                        })
+                        .waitFor();
+                    const url = parseUrl(page.url());
+                    return {
+                        path: url.pathname,
+                        /** `UrlEncoding.Decode` would split the folder at its decoded `&`. */
+                        folder: decodeURIComponent(url.searchParams.folder?.[0] || ''),
+                    };
+                }
+                await page.goto(listUrl);
+                await page.locator('[data-test-id=view-list]').click();
+                const opened = await waitForDocument('top');
+                await page.locator('[data-test-id=folder-row] .row-name').dblclick();
+                const entered = await waitForDocument('inside');
+                await page.goBack();
+                const afterBack = await waitForDocument('top');
+                await page.goForward();
+                const afterForward = await waitForDocument('inside');
+                await page.reload();
+                const afterReload = await waitForDocument('inside');
+                await page.goto(`${listUrl}?folder=100%`);
+                const unreadable = await waitForDocument('top');
+
+                const atTop = {
+                    path: AppRoute.List,
+                    folder: '',
+                };
+                const inFolder = {
+                    path: AppRoute.List,
+                    folder,
+                };
+                assert.deepEquals(
+                    {
+                        opened,
+                        entered,
+                        afterBack,
+                        afterForward,
+                        afterReload,
+                        unreadable,
+                    },
+                    {
+                        opened: atTop,
+                        entered: inFolder,
+                        afterBack: atTop,
+                        afterForward: inFolder,
+                        afterReload: inFolder,
+                        unreadable: atTop,
                     },
                 );
             } finally {

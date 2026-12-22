@@ -422,6 +422,33 @@ describe(routeRequest.name, () => {
             );
         });
     });
+    it("redirects a route's path with a trailing slash to the route", async () => {
+        await withTestServer(async (testServer) => {
+            const response = await fetch(
+                buildRouteUrl({
+                    testServer,
+                    route: `${AppRoute.List}/`,
+                    search: {
+                        folder: 'drafts',
+                    },
+                }),
+                {
+                    redirect: 'manual',
+                },
+            );
+
+            assert.deepEquals(
+                {
+                    status: response.status,
+                    location: response.headers.get('location'),
+                },
+                {
+                    status: HttpStatus.TemporaryRedirect,
+                    location: `${AppRoute.List}?folder=drafts`,
+                },
+            );
+        });
+    });
     it('keeps DocService administration private even with a valid session', async () => {
         await withTestServer(async (testServer) => {
             const headers = await logInAlice(testServer);

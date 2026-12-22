@@ -50,6 +50,7 @@
         "office-vir": "^0.1.0",
         "pdfmake": "^0.3.16",
         "request-filtering-agent": "^3.3.1",
+        "spa-router-vir": "^6.11.0",
         "theme-vir": "^29.0.3",
         "update-vir": "^0.2.0",
         "url-vir": "^2.2.2",

@@ -5,6 +5,7 @@ import {
     HttpStatus,
     log,
     type MaybePromise,
+    removeSuffix,
     type SelectFrom,
 } from '@augment-vir/common';
 import type {AnyDuration} from 'date-vir';
@@ -223,8 +224,9 @@ const accessChecks: {
 };
 
 /**
- * Serves `request` when it is for an {@link AppRoute} or an editor asset or font. Every other
- * non-administrative request goes to DocService once it has a session or is a signed link.
+ * Serves `request` when it is for an {@link AppRoute} or an editor asset or font, redirecting a
+ * route's path with a trailing slash to the one without. Every other non-administrative request
+ * goes to DocService once it has a session or is a signed link.
  */
 export async function routeRequest({
     forward,
@@ -248,6 +250,18 @@ export async function routeRequest({
         ...baseContext,
         url,
     };
+    const trimmedPath = removeSuffix({
+        value: url.pathname,
+        suffix: '/',
+    });
+    if (trimmedPath !== url.pathname && check.isEnumValue(trimmedPath, AppRoute)) {
+        baseContext.response
+            .writeHead(HttpStatus.TemporaryRedirect, {
+                location: `${trimmedPath}${url.search}`,
+            })
+            .end();
+        return;
+    }
     if (check.isEnumValue(url.pathname, AppRoute)) {
         const route: RouteDefinition = appRoutes[url.pathname];
         const grant = await accessChecks[route.access].findGrant(context);
