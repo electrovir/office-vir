@@ -1,0 +1,50 @@
+name: 'retry-tagged-release'
+
+# Only the copy of this file on the default branch runs, whichever tag is being released.
+on:
+    workflow_run:
+        workflows:
+            - tagged-release
+        types:
+            - completed
+
+permissions:
+    contents: read
+
+jobs:
+    retry-builds:
+        name: 'Retry Builds'
+        # A separate workflow, since a build that GitHub never finds a runner for runs none of its
+        # own steps. The loop below watches the retries it starts, so they must not start another.
+        if: >-
+            github.event.workflow_run.conclusion == 'failure' &&
+            github.event.workflow_run.triggering_actor.login != 'github-actions[bot]'
+        runs-on: 'ubuntu-latest'
+        permissions:
+            actions: write
+            checks: read
+            contents: read
+
+        steps:
+            - name: retry failed builds
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  RUN_ID: ${{ github.event.workflow_run.id }}
+              run: |
+                  for retry in 1 2 3 4; do
+                      # Once the release job has started, it may have left a draft release behind.
+                      release_result="$(gh run view "$RUN_ID" --json jobs --jq '.jobs[] | select(.name == "Tagged Release") | .conclusion')"
+                      if [ "$release_result" != 'skipped' ]; then
+                          echo "Not retrying: the release job's result is '$release_result', not 'skipped'."
+                          exit 1
+                      fi
+                      echo "Starting retry $retry."
+                      gh run rerun "$RUN_ID" --failed
+                      # The run still reads as completed for a moment after it is rerun.
+                      sleep 60
+                      if gh run watch "$RUN_ID" --exit-status --interval 60 > /dev/null; then
+                          exit 0
+                      fi
+                  done
+                  exit 1
