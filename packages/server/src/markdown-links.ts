@@ -2,6 +2,7 @@ import {check} from '@augment-vir/assert';
 import {createArray, removeDuplicates, wrapInTry} from '@augment-vir/common';
 import {buildUrl, UrlEncoding} from 'url-vir';
 import {AppRoute} from './server/app-route.js';
+import {isPathWithin} from './util/path-key.js';
 
 /** The folders that hold the document or image `name`, outermost first. */
 function splitFolder(name: string) {
@@ -149,13 +150,25 @@ export function findLinkedPaths({
     );
 }
 
-/** Where `path` is once the file or folder `from` has moved to `to`. */
+/**
+ * Where `path` is once the file or folder `from` has moved to `to`. A link may spell `from` in any
+ * letter case.
+ */
 export function findMovedPath({
     path,
     from,
     to,
 }: Readonly<{path: string; from: string; to: string}>) {
-    return path === from || path.startsWith(`${from}/`) ? `${to}${path.slice(from.length)}` : path;
+    return isPathWithin({
+        path,
+        parent: from,
+    })
+        ? [
+              to,
+              /** By folder, since a name can have another length in another letter case. */
+              ...path.split('/').slice(from.split('/').length),
+          ].join('/')
+        : path;
 }
 
 /**

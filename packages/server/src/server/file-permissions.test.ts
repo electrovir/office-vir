@@ -9,7 +9,7 @@ import {canModifyPath} from './file-permissions.js';
 import {createFileRecords} from './file-records.js';
 
 describe(canModifyPath.name, () => {
-    it('refuses a path the user created that is no longer listed under that name', async () => {
+    it('only allows a file the user created under the exact name it is listed as', async () => {
         const documentsDir = await mkdtemp(join(tmpdir(), 'office-vir-permissions-'));
         try {
             const fileRecords = await createFileRecords(new PGlite());
@@ -20,6 +20,15 @@ describe(canModifyPath.name, () => {
             });
             await fileRecords.record({
                 path: 'notes.md',
+                userName: 'bob',
+            });
+            await writeFile(join(documentsDir, 'Report.md'), '');
+            await fileRecords.record({
+                path: 'Report.md',
+                userName: 'alice',
+            });
+            await fileRecords.record({
+                path: 'report.md',
                 userName: 'bob',
             });
             async function canBobModify(path: string) {
@@ -36,10 +45,12 @@ describe(canModifyPath.name, () => {
                 {
                     listed: await canBobModify('Notes.md'),
                     unlisted: await canBobModify('notes.md'),
+                    createdByAlice: await canBobModify('Report.md'),
                 },
                 {
                     listed: true,
                     unlisted: false,
+                    createdByAlice: false,
                 },
             );
         } finally {

@@ -98,18 +98,23 @@ const documentFormats: Readonly<Record<DocumentExtension, DocumentFormat>> = {
     },
 };
 
+/** The extension of the file `name`, such as `.docx`, in lower case however it is written. */
+export function findFileExtension(name: string) {
+    return extractExtension(name).extension.toLowerCase();
+}
+
 /** The format of the file `name`, or `undefined` when this server doesn't open it. */
 export function findDocumentFormat(name: string) {
-    const {extension} = extractExtension(name);
+    const extension = findFileExtension(name);
     return check.isEnumValue(extension, DocumentExtension) ? documentFormats[extension] : undefined;
 }
 
 /**
- * The content type the image file `name` is served with, or `undefined` when its extension, in any
- * letter case, is not an {@link ImageExtension}.
+ * The content type the image file `name` is served with, or `undefined` when its extension is not
+ * an {@link ImageExtension}.
  */
 export function findImageContentType(name: string) {
-    const extension = extractExtension(name).extension.toLowerCase();
+    const extension = findFileExtension(name);
     return check.isEnumValue(extension, ImageExtension) ? imageContentTypes[extension] : undefined;
 }
 
@@ -150,84 +155,4 @@ export function findSafePath(rawPath: string) {
         .every((segment) => segment && !segment.startsWith('.') && !segment.includes('\\'))
         ? rawPath
         : undefined;
-}
-
-/**
- * `rawName` as the path of a supported document inside the documents folder, with its format.
- * `undefined` when it is not a {@link findSafePath safe path} or not a supported document.
- */
-export function findDocument(rawName: string) {
-    const name = findSafePath(rawName);
-    const format = name && findDocumentFormat(name);
-    return name && format
-        ? {
-              name,
-              format,
-          }
-        : undefined;
-}
-
-/** Same as {@link findDocument} but throws a 400 for a name that is not a supported document. */
-export function readDocument(rawName: string) {
-    const document = findDocument(rawName);
-    if (!document) {
-        throw new RequestError({
-            status: HttpStatus.BadRequest,
-            message: `'${rawName}' is not a supported document.`,
-        });
-    }
-    return document;
-}
-
-/** {@link findDocument} for the `name` query parameter of `url`. */
-export function findDocumentFromUrl(url: Readonly<URL>) {
-    return findDocument(url.searchParams.get('name') || '');
-}
-
-/** {@link readDocument} for the `name` query parameter of `url`. */
-export function readDocumentFromUrl(url: Readonly<URL>) {
-    return readDocument(url.searchParams.get('name') || '');
-}
-
-/**
- * `rawName` as the path of an image inside the documents folder, with its content type. `undefined`
- * when it is not a {@link findSafePath safe path} or not an image.
- */
-function findImage(rawName: string) {
-    const name = findSafePath(rawName);
-    const contentType = name && findImageContentType(name);
-    return name && contentType
-        ? {
-              name,
-              contentType,
-          }
-        : undefined;
-}
-
-/** Same as {@link findImage} but throws a 400 for a name that is not an image. */
-export function readImage(rawName: string) {
-    const image = findImage(rawName);
-    if (!image) {
-        throw new RequestError({
-            status: HttpStatus.BadRequest,
-            message: `'${rawName}' is not a supported image.`,
-        });
-    }
-    return image;
-}
-
-/**
- * The `name` query parameter of `url` as the path of a file this server stores, a supported
- * document or an image, or a 400.
- */
-export function readStoredFileName(url: Readonly<URL>) {
-    const rawName = url.searchParams.get('name') || '';
-    const name = (findDocument(rawName) || findImage(rawName))?.name;
-    if (!name) {
-        throw new RequestError({
-            status: HttpStatus.BadRequest,
-            message: `'${rawName}' is not a supported document or image.`,
-        });
-    }
-    return name;
 }

@@ -178,6 +178,16 @@ describe(findMovedLinkEdits.name, () => {
         );
     }
 
+    it('keeps the rest of a link that spells the moved folder with another length', () => {
+        assert.strictEquals(
+            rewrite({
+                text: '![](/SS/a.png)',
+                from: '\u00DF',
+                to: 'art',
+            }),
+            '![](/art/a.png)',
+        );
+    });
     it('rewrites only the links that the move breaks', () => {
         const text =
             '![a](pics/a.png) text ![b](../b.png "title") ![top](/pics/top.png#part) [doc](pics/a.png) [mail](mailto:someone@example.com) [here](#part)';

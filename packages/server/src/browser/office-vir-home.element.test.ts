@@ -432,6 +432,8 @@ describe('document dashboard', () => {
                 const afterReload = await waitForDocument('inside');
                 await page.goto(`${listUrl}?folder=100%`);
                 const unreadable = await waitForDocument('top');
+                await page.goto(`${listUrl}?folder=${encodeURIComponent(folder.toLowerCase())}`);
+                const otherCase = await waitForDocument('inside');
 
                 const atTop = {
                     path: AppRoute.List,
@@ -449,6 +451,7 @@ describe('document dashboard', () => {
                         afterForward,
                         afterReload,
                         unreadable,
+                        otherCase,
                     },
                     {
                         opened: atTop,
@@ -457,6 +460,10 @@ describe('document dashboard', () => {
                         afterForward: inFolder,
                         afterReload: inFolder,
                         unreadable: atTop,
+                        otherCase: {
+                            ...inFolder,
+                            folder: folder.toLowerCase(),
+                        },
                     },
                 );
             } finally {

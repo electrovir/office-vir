@@ -61,12 +61,14 @@ import {AppRoute} from '../server/app-route.js';
 import {
     assertNoReservedCharacter,
     DocumentExtension,
+    findFileExtension,
     findImageContentType,
     hasReservedCharacter,
     ImageExtension,
     isStoredFile,
 } from '../server/document-formats.js';
 import {listParentFolders} from '../util/list-parent-folders.js';
+import {findPathSpelling, isPathWithin} from '../util/path-key.js';
 import {createFolderRouter} from './folder-router.js';
 import {
     buildRoute,
@@ -165,7 +167,7 @@ type Entry = {
 };
 
 function renderEntryIcon({path, storedFile}: Readonly<Entry>) {
-    const extension = extractExtension(path).extension;
+    const extension = findFileExtension(path);
     const type =
         storedFile && check.isEnumValue(extension, DocumentExtension)
             ? documentTypes[extension]
@@ -771,7 +773,7 @@ export const OfficeVirHome = defineElement<{
                                 await uploadFile({
                                     file,
                                     name: joinPath({
-                                        folder: state.folder,
+                                        folder: openFolder,
                                         name: file.name,
                                     }),
                                 });
@@ -801,7 +803,7 @@ export const OfficeVirHome = defineElement<{
             await runAction(async () => {
                 await dialogs[dialog.type].submit({
                     dialog,
-                    folder: state.folder,
+                    folder: openFolder,
                 });
                 updateState({
                     dialog: undefined,
@@ -809,10 +811,17 @@ export const OfficeVirHome = defineElement<{
             });
         }
 
+        const requestedFolder = state.folder.split('/').filter(Boolean).join('/');
+        /** The address may spell the folder in any letter case. */
+        const openFolder =
+            findPathSpelling({
+                path: requestedFolder,
+                paths: state.library?.folders || [],
+            }) || requestedFolder;
         const entries = state.library
             ? findEntries({
                   library: state.library,
-                  folder: state.folder,
+                  folder: openFolder,
                   search: state.search,
               })
             : undefined;
@@ -1185,9 +1194,13 @@ export const OfficeVirHome = defineElement<{
                 ...(state.library?.folders || [])
                     .filter((folder) => {
                         return (
-                            folder !== dialog.path &&
-                            !folder.startsWith(`${dialog.path}/`) &&
-                            !hasReservedCharacter(folder)
+                            !(
+                                dialog.path &&
+                                isPathWithin({
+                                    path: folder,
+                                    parent: dialog.path,
+                                })
+                            ) && !hasReservedCharacter(folder)
                         );
                     })
                     .toSorted()
@@ -1296,7 +1309,6 @@ export const OfficeVirHome = defineElement<{
         }
 
         /** The open folder and each folder above it, outermost first. */
-        const openFolder = state.folder.split('/').filter(Boolean).join('/');
         const folderPaths = openFolder
             ? [
                   ...listParentFolders(openFolder),

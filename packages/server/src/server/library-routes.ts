@@ -3,7 +3,6 @@ import {check} from '@augment-vir/assert';
 import {
     convertByteSize,
     createUuidV4,
-    extractExtension,
     HttpStatus,
     removeDuplicates,
     type SelectFrom,
@@ -19,6 +18,7 @@ import {limitByteSize} from 'update-vir';
 import {DataEntry, newFileTemplateDir} from '../file-paths.js';
 import {type libraryShape} from '../library-api.js';
 import {postRequestShapes} from '../post-request-shapes.js';
+import {isPathWithin} from '../util/path-key.js';
 import {
     type AccessGrant,
     AppRoute,
@@ -31,18 +31,17 @@ import {
     assertNoReservedCharacter,
     Editor,
     findDocumentFormat,
+    findFileExtension,
     findImageContentType,
-    findSafePath,
     isStoredFile,
     maxDocumentSize,
     maxImageSize,
-    readDocument,
-    readStoredFileName,
 } from './document-formats.js';
 import {assertCanModifyPath, findReadOnlyPaths} from './file-permissions.js';
 import {appPageStyle, escapeHtml, sendHtml} from './html.js';
 import {imageSniffSize, sniffImageContentType} from './image-content.js';
 import {rewriteMovedLinks} from './markdown-link-index.js';
+import {readDocument, readRequestedPath, readStoredFileName} from './requested-paths.js';
 import {
     assertFile,
     assertPost,
@@ -70,7 +69,7 @@ type OpenDocumentsParams = Readonly<
 const documentCreators: Readonly<Record<Editor, (filePath: string) => Promise<void>>> = {
     async [Editor.EuroOffice](filePath) {
         await copyFile(
-            join(newFileTemplateDir, 'default', `new${extractExtension(filePath).extension}`),
+            join(newFileTemplateDir, 'default', `new${findFileExtension(filePath)}`),
             filePath,
             constants.COPYFILE_EXCL,
         );
@@ -81,18 +80,6 @@ const documentCreators: Readonly<Record<Editor, (filePath: string) => Promise<vo
         });
     },
 };
-
-/** `rawPath` as a {@link findSafePath safe path}, or a 400. */
-function readSafePath(rawPath: string) {
-    const path = findSafePath(rawPath);
-    if (!path) {
-        throw new RequestError({
-            status: HttpStatus.BadRequest,
-            message: `'${rawPath}' is not a valid name.`,
-        });
-    }
-    return path;
-}
 
 /** The leading bytes of the file at `filePath`, as many as tell which kind of image it is. */
 async function readFileHead(filePath: string) {
@@ -129,20 +116,15 @@ function listOpenDocuments({editingSessions, markdownSessions}: OpenDocumentsPar
     ];
 }
 
-/** Whether `name` is the document or folder `path`, or inside that folder. */
-function isAtOrInside({name, path}: Readonly<{name: string; path: string}>) {
-    return name === path || name.startsWith(`${path}/`);
-}
-
 /**
  * Refuses to move or trash `path` while it, or a document inside it, is open in an editor. The
  * editors load and save their document by its name, so they would lose it.
  */
 function assertNotOpen({path, ...params}: OpenDocumentsParams & Readonly<{path: string}>) {
     const openDocument = listOpenDocuments(params).find(({name}) => {
-        return isAtOrInside({
-            name,
-            path,
+        return isPathWithin({
+            path: name,
+            parent: path,
         });
     });
     if (openDocument) {
@@ -163,9 +145,9 @@ function forgetSessions({
 }: Readonly<SelectFrom<RouteContext, {editingSessions: true}> & {path: string}>) {
     [...editingSessions.keys()]
         .filter((name) => {
-            return isAtOrInside({
-                name,
-                path,
+            return isPathWithin({
+                path: name,
+                parent: path,
             });
         })
         .forEach((name) => editingSessions.delete(name));
@@ -295,7 +277,10 @@ export const libraryRoutes = {
                 userName,
                 fileRecords,
                 async write() {
-                    const {name, format} = readDocument(body.name);
+                    const {name, format} = await readDocument({
+                        documentsDir,
+                        rawPath: body.name,
+                    });
                     await wrapFileErrors(name, () => {
                         return documentCreators[format.editor](join(documentsDir, name));
                     });
@@ -308,14 +293,15 @@ export const libraryRoutes = {
     [AppRoute.CreateFolder]: {
         access: RouteAccess.Session,
         async handle({request, response, documentsDir, userName, fileRecords}) {
-            const name = readSafePath(
-                (
+            const name = await readRequestedPath({
+                documentsDir,
+                rawPath: (
                     await readJsonRequest({
                         request,
                         shape: postRequestShapes[AppRoute.CreateFolder],
                     })
                 ).name,
-            );
+            });
             await createEntry({
                 rawPath: name,
                 userName,
@@ -338,7 +324,10 @@ export const libraryRoutes = {
                 userName,
                 fileRecords,
                 async write() {
-                    const name = readStoredFileName(url);
+                    const name = await readStoredFileName({
+                        documentsDir,
+                        url,
+                    });
                     const imageContentType = findImageContentType(name);
                     const maxSize = imageContentType ? maxImageSize : maxDocumentSize;
                     if (
@@ -400,7 +389,10 @@ export const libraryRoutes = {
     [AppRoute.Download]: {
         access: RouteAccess.Session,
         async handle({response, url, documentsDir}) {
-            const name = readStoredFileName(url);
+            const name = await readStoredFileName({
+                documentsDir,
+                url,
+            });
             const filePath = join(documentsDir, name);
             await assertFile({
                 name,
@@ -431,23 +423,29 @@ export const libraryRoutes = {
                 request,
                 shape: postRequestShapes[AppRoute.Move],
             });
-            const from = readSafePath(body.from);
-            const to = readSafePath(body.to);
+            const from = await readRequestedPath({
+                documentsDir,
+                rawPath: body.from,
+            });
+            const resolvedTo = await readRequestedPath({
+                documentsDir,
+                rawPath: body.to,
+            });
+            /** The new name already reaches the entry being renamed, so take the requested case. */
+            const to = resolvedTo === from ? join(dirname(from), basename(body.to)) : resolvedTo;
             assertNoReservedCharacter(to);
             const stats = await wrapFileErrors(from, () => lstat(join(documentsDir, from)));
-            if (
-                stats.isFile() &&
-                extractExtension(from).extension !== extractExtension(to).extension
-            ) {
+            if (stats.isFile() && findFileExtension(from) !== findFileExtension(to)) {
                 throw new RequestError({
                     status: HttpStatus.BadRequest,
-                    message: `'${to}' must keep the '${extractExtension(from).extension}' extension.`,
+                    message: `'${to}' must keep the '${findFileExtension(from)}' extension.`,
                 });
             } else if (
                 stats.isDirectory() &&
-                isAtOrInside({
-                    name: to,
-                    path: from,
+                resolvedTo !== from &&
+                isPathWithin({
+                    path: to,
+                    parent: from,
                 })
             ) {
                 throw new RequestError({
@@ -471,18 +469,10 @@ export const libraryRoutes = {
             await markdownSessions.flush();
             await markdownLinks.refresh(documentsDir);
             const linkedDocuments = await markdownLinks.findDocumentsAffectedByMove(from);
-            const target = await wrapInTry(() => lstat(join(documentsDir, to)), {
-                fallbackValue: undefined,
-            });
-            if (
-                from !== to &&
-                from.toLowerCase() === to.toLowerCase() &&
-                target?.ino === stats.ino &&
-                target.dev === stats.dev
-            ) {
+            if (resolvedTo === from && to !== from) {
                 /**
-                 * On a file system that ignores letter case, the new name already resolves to the
-                 * entry being renamed, so `link` and the folder check below would both refuse it.
+                 * On a file system that ignores letter case, `link` and the folder check below
+                 * would both refuse the new name, since it is the entry being renamed.
                  */
                 await rename(join(documentsDir, from), join(documentsDir, to));
             } else if (stats.isFile()) {
@@ -493,7 +483,11 @@ export const libraryRoutes = {
                 });
             } else {
                 /** `link` can't move a folder, so two moves to one new name can still collide. */
-                if (target) {
+                if (
+                    await wrapInTry(() => lstat(join(documentsDir, to)), {
+                        fallbackValue: undefined,
+                    })
+                ) {
                     throw new RequestError({
                         status: HttpStatus.Conflict,
                         message: `'${to}' already exists.`,
@@ -549,14 +543,15 @@ export const libraryRoutes = {
             userRole,
             fileRecords,
         }) {
-            const name = readSafePath(
-                (
+            const name = await readRequestedPath({
+                documentsDir,
+                rawPath: (
                     await readJsonRequest({
                         request,
                         shape: postRequestShapes[AppRoute.Trash],
                     })
                 ).name,
-            );
+            });
             const stats = await wrapFileErrors(name, () => lstat(join(documentsDir, name)));
             await assertCanModifyPath({
                 path: name,

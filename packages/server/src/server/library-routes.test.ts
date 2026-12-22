@@ -707,6 +707,159 @@ describe('libraryRoutes', () => {
             );
         });
     });
+    it('treats every letter case of a name as the one file', async () => {
+        await withTestServer(async (testServer) => {
+            await logInAlice(testServer);
+            const headers = await logInBob({
+                testServer,
+                userRole: UserRole.Restricted,
+            });
+            async function post(route: AppRoute, body: unknown) {
+                return await postJson({
+                    testServer,
+                    headers,
+                    route,
+                    body,
+                });
+            }
+            const created = [
+                await postName({
+                    testServer,
+                    headers,
+                    route: AppRoute.CreateFolder,
+                    name: 'Taxes',
+                }),
+                await postName({
+                    testServer,
+                    headers,
+                    route: AppRoute.CreateDocument,
+                    name: 'TAXES/Notes.md',
+                }),
+            ];
+            const fileId = await testServer.fileRecords.ensureId('Taxes/Notes.md');
+            const editPage = await fetchText({
+                testServer,
+                headers,
+                route: AppRoute.Edit,
+                search: {
+                    name: 'taxes/NOTES.MD',
+                },
+            });
+            const taken = [
+                await postName({
+                    testServer,
+                    headers,
+                    route: AppRoute.CreateFolder,
+                    name: 'taxes',
+                }),
+                await postName({
+                    testServer,
+                    headers,
+                    route: AppRoute.CreateDocument,
+                    name: 'taxes/notes.md',
+                }),
+                await upload({
+                    testServer,
+                    headers,
+                    name: 'taxes/NOTES.md',
+                    contents: 'replaced',
+                }),
+            ];
+            await postName({
+                testServer,
+                headers,
+                route: AppRoute.CreateDocument,
+                name: 'other.md',
+            });
+            const movedOntoTaken = await post(AppRoute.Move, {
+                from: 'other.md',
+                to: 'taxes/notes.md',
+            });
+            const renamed = [
+                await post(AppRoute.Move, {
+                    from: 'TAXES/notes.md',
+                    to: 'taxes/NOTES.md',
+                }),
+                await post(AppRoute.Move, {
+                    from: 'TAXES',
+                    to: 'taxes',
+                }),
+            ];
+            const files = await listDocumentsDir(testServer);
+
+            assert.deepEquals(
+                {
+                    created,
+                    opensStoredName: editPage.body.includes('data-name="Taxes/Notes.md"'),
+                    opensSameFile: editPage.body.includes(`data-file-id="${fileId}"`),
+                    isReadOnly: editPage.body.includes('data-read-only'),
+                    taken,
+                    movedOntoTaken,
+                    renamed,
+                    files,
+                    keepsId: (await testServer.fileRecords.findId('taxes/NOTES.md')) === fileId,
+                    trash: await postName({
+                        testServer,
+                        headers,
+                        route: AppRoute.Trash,
+                        name: 'Taxes/notes.md',
+                    }),
+                },
+                {
+                    created: [
+                        HttpStatus.NoContent,
+                        HttpStatus.NoContent,
+                    ],
+                    opensStoredName: true,
+                    opensSameFile: true,
+                    isReadOnly: false,
+                    taken: [
+                        HttpStatus.Conflict,
+                        HttpStatus.Conflict,
+                        HttpStatus.Conflict,
+                    ],
+                    movedOntoTaken: HttpStatus.Conflict,
+                    renamed: [
+                        HttpStatus.NoContent,
+                        HttpStatus.NoContent,
+                    ],
+                    files: [
+                        'other.md',
+                        'taxes',
+                        'taxes/NOTES.md',
+                    ],
+                    keepsId: true,
+                    trash: HttpStatus.NoContent,
+                },
+            );
+        });
+    });
+    it('rewrites a link that spells the moved image in another letter case', async () => {
+        await withTestServer(async (testServer) => {
+            await mkdir(join(testServer.documentsDir, 'Pics'));
+            await writeFile(join(testServer.documentsDir, 'Pics/Logo.png'), 'logo');
+            await writeFile(join(testServer.documentsDir, 'doc.md'), '![](pics/logo.PNG)');
+
+            assert.deepEquals(
+                {
+                    status: await postJson({
+                        testServer,
+                        headers: await logInAlice(testServer),
+                        route: AppRoute.Move,
+                        body: {
+                            from: 'Pics/Logo.png',
+                            to: 'logo.png',
+                        },
+                    }),
+                    text: await readFile(join(testServer.documentsDir, 'doc.md'), 'utf8'),
+                },
+                {
+                    status: HttpStatus.NoContent,
+                    text: '![](logo.png)',
+                },
+            );
+        });
+    });
     it('moves trashed documents and folders into the trash folder', async () => {
         await withTestServer(async (testServer) => {
             await mkdir(join(testServer.documentsDir, 'taxes'));

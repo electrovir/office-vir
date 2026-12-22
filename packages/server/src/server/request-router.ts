@@ -29,7 +29,7 @@ import {
 } from './app-route.js';
 import {isHttpsRequest} from './auth.js';
 import {browserScriptRoutes} from './browser-bundles.js';
-import {Editor, findDocumentFromUrl} from './document-formats.js';
+import {Editor} from './document-formats.js';
 import {documentsRoutes} from './documents-routes.js';
 import {serveEditorAsset} from './editor-assets.js';
 import {canModifyPath, findSaveRefusal} from './file-permissions.js';
@@ -38,6 +38,7 @@ import {imageRoutes} from './image-routes.js';
 import {libraryRoutes} from './library-routes.js';
 import {loginRoutes} from './login-routes.js';
 import {createMarkdownSessions, refuseMarkdownSocket} from './markdown-sessions.js';
+import {findDocumentFromUrl} from './requested-paths.js';
 import {settingsRoutes} from './settings-routes.js';
 import {watchUsers} from './users.js';
 
@@ -343,7 +344,10 @@ async function upgradeMarkdownSocket({
         user: AccessGrant[RouteAccess.Session];
     }
 >) {
-    const document = findDocumentFromUrl(url);
+    const document = await findDocumentFromUrl({
+        documentsDir,
+        url,
+    });
     const fileId = url.searchParams.get('fileId');
     if (document?.format.editor !== Editor.Markdown || !fileId) {
         socket.end(`HTTP/1.1 ${HttpStatus.NotFound} Not Found\r\n\r\n`);

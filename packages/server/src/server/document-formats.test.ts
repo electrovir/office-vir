@@ -1,7 +1,7 @@
 import {assert} from '@augment-vir/assert';
 import {arrayToObject} from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
-import {findDocument, findSafePath} from './document-formats.js';
+import {findSafePath} from './document-formats.js';
 
 describe(findSafePath.name, () => {
     it('refuses every path that could leave the documents folder or reach a hidden file', () => {
@@ -39,23 +39,6 @@ describe(findSafePath.name, () => {
                 'taxes/.doc.docx': false,
                 [String.raw`taxes\..\secret.docx`]: false,
             },
-        );
-    });
-});
-
-describe(findDocument.name, () => {
-    it('finds only safe paths of supported documents', () => {
-        assert.deepEquals(
-            [
-                'taxes/2026.xlsx',
-                'taxes/2026.txt',
-                '../2026.xlsx',
-            ].map((name) => findDocument(name)?.name),
-            [
-                'taxes/2026.xlsx',
-                undefined,
-                undefined,
-            ],
         );
     });
 });

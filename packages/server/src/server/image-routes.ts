@@ -1,13 +1,14 @@
 // cspell:word nosniff
-import {extractExtension, HttpStatus} from '@augment-vir/common';
+import {HttpStatus} from '@augment-vir/common';
 import {createReadStream} from 'node:fs';
 import {stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {imageInsertRequestShape, type imageInsertShape} from '../library-api.js';
 import {AppRoute, RouteAccess, type RouteDefinition} from './app-route.js';
-import {type ImageContentType, readImage} from './document-formats.js';
+import {findFileExtension, type ImageContentType} from './document-formats.js';
 import {readRemoteImage} from './remote-images.js';
+import {readImage} from './requested-paths.js';
 import {
     assertFile,
     buildDocumentUrl,
@@ -37,7 +38,10 @@ export const imageRoutes = {
     [AppRoute.Image]: {
         access: RouteAccess.Session,
         async handle({response, url, documentsDir}) {
-            const {name, contentType} = readImage(url.searchParams.get('name') || '');
+            const {name, contentType} = await readImage({
+                documentsDir,
+                rawPath: url.searchParams.get('name') || '',
+            });
             const filePath = join(documentsDir, name);
             await assertFile({
                 name,
@@ -70,13 +74,16 @@ export const imageRoutes = {
                 request,
                 shape: imageInsertRequestShape,
             });
-            const {name} = readImage(body.name);
+            const {name} = await readImage({
+                documentsDir,
+                rawPath: body.name,
+            });
             await wrapFileErrors(name, () => stat(join(documentsDir, name)));
             const insert = {
                 c: body.command,
                 images: [
                     {
-                        fileType: extractExtension(name).extension.slice(1).toLowerCase(),
+                        fileType: findFileExtension(name).slice(1),
                         url: buildDocumentUrl({
                             route: AppRoute.File,
                             name,

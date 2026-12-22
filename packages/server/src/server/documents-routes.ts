@@ -1,11 +1,6 @@
 // cspell:word forcesave
 import {check} from '@augment-vir/assert';
-import {
-    extractExtension,
-    HttpStatus,
-    type MaybePromise,
-    type SelectFrom,
-} from '@augment-vir/common';
+import {HttpStatus, type MaybePromise, type SelectFrom} from '@augment-vir/common';
 import {convertDuration} from 'date-vir';
 import {createReadStream} from 'node:fs';
 import {access} from 'node:fs/promises';
@@ -27,12 +22,12 @@ import {
 import {
     type DocumentFormat,
     Editor,
+    findFileExtension,
     maxDocumentSize,
-    readDocumentFromUrl,
-    readStoredFileName,
 } from './document-formats.js';
 import {canModifyPath, findSaveRefusal} from './file-permissions.js';
 import {escapeHtml, sendHtml} from './html.js';
+import {readDocumentFromUrl, readStoredFileName} from './requested-paths.js';
 import {buildDocumentUrl, sendJson, wrapFileErrors} from './route-helpers.js';
 
 /** The `status` of a Euro-Office save callback. */
@@ -174,7 +169,7 @@ async function sendEuroOfficeEditorPage({
     }
     const editorConfig = {
         document: {
-            fileType: extractExtension(name).extension.slice(1),
+            fileType: findFileExtension(name).slice(1),
             key: session.key,
             title: basename(name),
             url: buildDocumentUrl({
@@ -306,7 +301,10 @@ export const documentsRoutes = {
     [AppRoute.Edit]: {
         access: RouteAccess.Session,
         async handle({url, documentsDir, userName, userRole, fileRecords, ...context}) {
-            const {name, format} = readDocumentFromUrl(url);
+            const {name, format} = await readDocumentFromUrl({
+                documentsDir,
+                url,
+            });
             await wrapFileErrors(name, () => access(join(documentsDir, name)));
             /** Each page takes the format of its own editor. */
             await (
@@ -334,12 +332,21 @@ export const documentsRoutes = {
     [AppRoute.File]: {
         access: RouteAccess.DocService,
         async handle({response, url, documentsDir, docServicePayload}) {
-            const name = readStoredFileName(url);
+            const name = await readStoredFileName({
+                documentsDir,
+                url,
+            });
             // eslint-disable-next-line @virmator/prefer-parse-url -- `readStoredFileName` reads `searchParams` from a `URL`.
             const signedUrl = new URL(
                 assertWrapValidShape(docServicePayload, fileRequestShape).url,
             );
-            if (signedUrl.pathname !== AppRoute.File || readStoredFileName(signedUrl) !== name) {
+            if (
+                signedUrl.pathname !== AppRoute.File ||
+                (await readStoredFileName({
+                    documentsDir,
+                    url: signedUrl,
+                })) !== name
+            ) {
                 throw new Error(`DocService's token does not cover loading ${name}.`);
             }
             response.writeHead(HttpStatus.Ok, {
@@ -360,7 +367,10 @@ export const documentsRoutes = {
             editingSessions,
             fileRecords,
         }) {
-            const {name} = readDocumentFromUrl(url);
+            const {name} = await readDocumentFromUrl({
+                documentsDir,
+                url,
+            });
             const fileId = url.searchParams.get('fileId') || '';
             /** The token's copy of the body, since the body itself is unsigned. */
             const body = assertWrapValidShape(docServicePayload, callbackBodyShape);

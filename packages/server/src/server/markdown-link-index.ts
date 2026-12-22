@@ -9,6 +9,7 @@ import {
     findMovedLinkEdits,
     findMovedPath,
 } from '../markdown-links.js';
+import {isPathWithin} from '../util/path-key.js';
 import {replaceFile} from '../util/replace-file.js';
 import {createDatabaseQuery} from './database-query.js';
 import {Editor, findDocumentFormat} from './document-formats.js';
@@ -106,18 +107,27 @@ export async function createMarkdownLinkIndex(database: PGlite) {
         },
         /**
          * The indexed documents with a link to `path` or into the folder `path`, and the ones with
-         * any link that are themselves `path` or inside it.
+         * any link that are themselves `path` or inside it. A link may spell `path` in any letter
+         * case, which the database can't compare the way `isPathWithin` does.
          */
         async findDocumentsAffectedByMove(path: string) {
             return (
-                await query<{path: string}>(
-                    'SELECT path FROM office_vir.markdown_links WHERE EXISTS (SELECT 1 FROM unnest(linked_paths) AS linked_path WHERE linked_path = $1 OR starts_with(linked_path, $2)) OR (cardinality(linked_paths) > 0 AND (path = $1 OR starts_with(path, $2))) ORDER BY path',
-                    [
-                        path,
-                        `${path}/`,
-                    ],
+                await query<{path: string; linked_paths: string[]}>(
+                    'SELECT path, linked_paths FROM office_vir.markdown_links WHERE cardinality(linked_paths) > 0 ORDER BY path',
                 )
-            ).map((row) => row.path);
+            )
+                .filter((row) => {
+                    return [
+                        row.path,
+                        ...row.linked_paths,
+                    ].some((candidate) => {
+                        return isPathWithin({
+                            path: candidate,
+                            parent: path,
+                        });
+                    });
+                })
+                .map((row) => row.path);
         },
     };
 }
