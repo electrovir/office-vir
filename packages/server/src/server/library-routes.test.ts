@@ -2,44 +2,34 @@ import {assert, waitUntil} from '@augment-vir/assert';
 import {convertByteSize, getObjectTypedEntries, HttpMethod, HttpStatus} from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
 import {once} from 'node:events';
-import {mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
+import {mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {type IncomingMessage, request} from 'node:http';
 import {join} from 'node:path';
 import {DataEntry} from '../file-paths.js';
 import {type libraryShape} from '../library-api.js';
+import {UserRole} from '../user-role.js';
 import {AppRoute} from './app-route.js';
 import {maxDocumentSize} from './document-formats.js';
 import {
     buildRouteUrl,
     fetchText,
     logInAlice,
+    logInBob,
+    postJson,
     type TestServer,
     withTestServer,
 } from './test-server.mock.js';
 
-async function postJson({
-    testServer,
-    headers,
-    route,
-    body,
-}: Readonly<{
-    testServer: TestServer;
-    headers: Readonly<Record<string, string>>;
-    route: AppRoute;
-    body: unknown;
-}>) {
-    const response = await fetch(
-        buildRouteUrl({
-            testServer,
-            route,
-        }),
-        {
-            method: HttpMethod.Post,
-            headers,
-            body: JSON.stringify(body),
+async function postName({
+    name,
+    ...params
+}: Readonly<Omit<Parameters<typeof postJson>[0], 'body'> & {name: string}>) {
+    return await postJson({
+        ...params,
+        body: {
+            name,
         },
-    );
-    return response.status;
+    });
 }
 
 async function readLibrary({
@@ -131,6 +121,7 @@ describe('libraryRoutes', () => {
                 }),
             );
             testServer.editingSessions.set('taxes/2026.xlsx', {
+                fileId: 'id',
                 key: 'key',
                 hasEditor: true,
                 userNames: [
@@ -140,6 +131,7 @@ describe('libraryRoutes', () => {
                 ],
             });
             testServer.editingSessions.set('taxes/old/2020.pptx', {
+                fileId: 'id',
                 key: 'key',
                 hasEditor: false,
                 userNames: [],
@@ -442,6 +434,7 @@ describe('libraryRoutes', () => {
                 }),
             );
             testServer.editingSessions.set('open.docx', {
+                fileId: 'id',
                 key: 'key',
                 hasEditor: true,
                 userNames: [
@@ -651,6 +644,7 @@ describe('libraryRoutes', () => {
                 }),
             );
             testServer.editingSessions.set('open.md', {
+                fileId: 'id',
                 key: 'key',
                 hasEditor: true,
                 userNames: [],
@@ -704,6 +698,184 @@ describe('libraryRoutes', () => {
                         'taxes/2026.xlsx',
                     ],
                 },
+            );
+        });
+    });
+    it('lets a restricted user change only what they created', async () => {
+        await withTestServer(async (testServer) => {
+            await mkdir(join(testServer.documentsDir, 'shared'));
+            await writeFile(join(testServer.documentsDir, 'shared', 'old.docx'), '');
+            const aliceHeaders = await logInAlice(testServer);
+            const bobHeaders = await logInBob({
+                testServer,
+                userRole: UserRole.Restricted,
+            });
+            function moveAsBob({from, to}: Readonly<{from: string; to: string}>) {
+                return postJson({
+                    testServer,
+                    headers: bobHeaders,
+                    route: AppRoute.Move,
+                    body: {
+                        from,
+                        to,
+                    },
+                });
+            }
+            function trashAsBob(name: string) {
+                return postName({
+                    testServer,
+                    headers: bobHeaders,
+                    route: AppRoute.Trash,
+                    name,
+                });
+            }
+
+            const created = [
+                await postName({
+                    testServer,
+                    headers: aliceHeaders,
+                    name: 'alice.md',
+                    route: AppRoute.CreateDocument,
+                }),
+                await postName({
+                    testServer,
+                    headers: bobHeaders,
+                    name: 'mine',
+                    route: AppRoute.CreateFolder,
+                }),
+                await postName({
+                    testServer,
+                    headers: bobHeaders,
+                    name: 'mine/bob.md',
+                    route: AppRoute.CreateDocument,
+                }),
+                await upload({
+                    testServer,
+                    headers: bobHeaders,
+                    name: 'shared/bob.docx',
+                    contents: 'bob',
+                }),
+            ];
+            const refused = [
+                await moveAsBob({
+                    from: 'alice.md',
+                    to: 'taken.md',
+                }),
+                await trashAsBob('alice.md'),
+                await trashAsBob('shared/old.docx'),
+                await trashAsBob('shared'),
+            ];
+            const renamed = await moveAsBob({
+                from: 'mine',
+                to: 'renamed',
+            });
+            const aliceAddsToBobsFolder = await postName({
+                testServer,
+                headers: aliceHeaders,
+                name: 'renamed/alice.md',
+                route: AppRoute.CreateDocument,
+            });
+            const mixedFolder = await trashAsBob('renamed');
+            const library: typeof libraryShape.runtimeType = await (
+                await fetch(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.Library,
+                    }),
+                    {
+                        headers: bobHeaders,
+                    },
+                )
+            ).json();
+            const ownFiles = [
+                await trashAsBob('renamed/bob.md'),
+                await trashAsBob('shared/bob.docx'),
+            ];
+            /** A new file at a trashed one's path is not its creator's. */
+            await writeFile(join(testServer.documentsDir, 'shared', 'bob.docx'), '');
+
+            assert.deepEquals(
+                {
+                    created,
+                    refused,
+                    renamed,
+                    aliceAddsToBobsFolder,
+                    mixedFolder,
+                    readOnlyPaths: library.readOnlyPaths.toSorted(),
+                    ownFiles,
+                    reusedPath: await trashAsBob('shared/bob.docx'),
+                },
+                {
+                    created: [
+                        HttpStatus.NoContent,
+                        HttpStatus.NoContent,
+                        HttpStatus.NoContent,
+                        HttpStatus.NoContent,
+                    ],
+                    refused: [
+                        HttpStatus.Forbidden,
+                        HttpStatus.Forbidden,
+                        HttpStatus.Forbidden,
+                        HttpStatus.Forbidden,
+                    ],
+                    renamed: HttpStatus.NoContent,
+                    aliceAddsToBobsFolder: HttpStatus.NoContent,
+                    mixedFolder: HttpStatus.Forbidden,
+                    readOnlyPaths: [
+                        'alice.md',
+                        'renamed',
+                        'renamed/alice.md',
+                        'shared',
+                        'shared/old.docx',
+                    ],
+                    ownFiles: [
+                        HttpStatus.NoContent,
+                        HttpStatus.NoContent,
+                    ],
+                    reusedPath: HttpStatus.Forbidden,
+                },
+            );
+        });
+    });
+    it('does not give a moved file to the creator of an older one at its new path', async () => {
+        await withTestServer(async (testServer) => {
+            const aliceHeaders = await logInAlice(testServer);
+            const bobHeaders = await logInBob({
+                testServer,
+                userRole: UserRole.Restricted,
+            });
+            await postName({
+                testServer,
+                headers: bobHeaders,
+                route: AppRoute.CreateDocument,
+                name: 'plan.md',
+            });
+            /** Outside of office-vir, which leaves the record of its creator behind. */
+            await rm(join(testServer.documentsDir, 'plan.md'));
+            await writeFile(join(testServer.documentsDir, 'other.md'), '');
+
+            assert.deepEquals(
+                [
+                    await postJson({
+                        testServer,
+                        headers: aliceHeaders,
+                        route: AppRoute.Move,
+                        body: {
+                            from: 'other.md',
+                            to: 'plan.md',
+                        },
+                    }),
+                    await postName({
+                        testServer,
+                        headers: bobHeaders,
+                        route: AppRoute.Trash,
+                        name: 'plan.md',
+                    }),
+                ],
+                [
+                    HttpStatus.NoContent,
+                    HttpStatus.Forbidden,
+                ],
             );
         });
     });

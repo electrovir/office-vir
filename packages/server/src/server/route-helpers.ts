@@ -1,4 +1,10 @@
-import {HttpMethod, HttpStatus, type SelectFrom, wrapInTry} from '@augment-vir/common';
+import {
+    HttpMethod,
+    HttpStatus,
+    type PartialWithUndefined,
+    type SelectFrom,
+    wrapInTry,
+} from '@augment-vir/common';
 import {stat} from 'node:fs/promises';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {buffer} from 'node:stream/consumers';
@@ -96,20 +102,23 @@ export function sendJson(response: ServerResponse, body: unknown) {
 /** The URL of `route` for the document `name`, on `origin`. */
 export function buildDocumentUrl({
     route,
-    name,
     origin,
-}: Readonly<{
-    route: AppRoute;
-    name: string;
-    origin: string;
-}>) {
+    ...search
+}: Readonly<
+    {
+        route: AppRoute;
+        name: string;
+        origin: string;
+    } & PartialWithUndefined<{
+        /** The id the document had when its editor opened. */
+        fileId: string;
+    }>
+>) {
     return buildUrl(
         origin,
         {
             pathname: route,
-            search: {
-                name,
-            },
+            search,
         },
         {
             encoding: UrlEncoding.Encode,

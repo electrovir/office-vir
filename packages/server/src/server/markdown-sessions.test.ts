@@ -1,5 +1,11 @@
 import {assert, assertWrap, waitUntil} from '@augment-vir/assert';
-import {HttpMethod, HttpStatus, wait} from '@augment-vir/common';
+import {
+    awaitedBlockingMap,
+    DeferredPromise,
+    HttpMethod,
+    HttpStatus,
+    wait,
+} from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
 import {PGlite} from '@electric-sql/pglite';
 import {once} from 'node:events';
@@ -10,16 +16,20 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {buildUrl} from 'url-vir';
 import WebSocket from 'ws';
-import {WebsocketProvider} from 'y-websocket';
+import {readAuthMessage} from 'y-protocols/auth.js';
+import {messageAuth, WebsocketProvider} from 'y-websocket';
 import {Doc} from 'yjs';
 import {DataEntry} from '../file-paths.js';
 import {markdownSocketRoute, markdownTextName} from '../markdown-socket-route.js';
+import {SaveRefusal} from '../save-refusal.js';
+import {UserRole} from '../user-role.js';
 import {AppRoute} from './app-route.js';
 import {createAuthClient} from './auth.js';
+import {createFileRecords, type FileRecords} from './file-records.js';
 import {createMarkdownLinkIndex} from './markdown-link-index.js';
 import {installRequestRouting} from './request-router.js';
 import {ensureSecrets} from './secrets.js';
-import {saveUser} from './users.js';
+import {addUser, saveUser} from './users.js';
 
 const loginForm = {
     name: 'alice',
@@ -33,8 +43,10 @@ async function withRoutedServer(
             documentsDir: string;
             origin: string;
             dataDir: string;
+            fileRecords: FileRecords;
             hasOpenDocuments(): boolean;
-            logIn(): Promise<string>;
+            /** Logs in as alice, who is an admin, unless given another user. */
+            logIn(form?: Readonly<typeof loginForm> | undefined): Promise<string>;
         }>,
     ) => Promise<void>,
 ) {
@@ -55,6 +67,7 @@ async function withRoutedServer(
         const origin = buildUrl('http://127.0.0.1', {
             port: assertWrap.isNotString(assertWrap.isDefined(server.address())).port,
         }).origin;
+        const fileRecords = await createFileRecords(new PGlite());
         const routing = installRequestRouting({
             dataDir,
             documentsDir,
@@ -65,6 +78,7 @@ async function withRoutedServer(
             }),
             editingSessions: new Map(),
             markdownLinks: await createMarkdownLinkIndex(new PGlite()),
+            fileRecords,
             secureContext: undefined,
         });
         await saveUser({
@@ -74,12 +88,13 @@ async function withRoutedServer(
         });
         await test({
             dataDir,
+            fileRecords,
             documentsDir,
             hasOpenDocuments() {
                 return routing.hasOpenDocuments();
             },
             origin,
-            async logIn() {
+            async logIn(form = loginForm) {
                 const response = await fetch(
                     buildUrl(origin, {
                         pathname: AppRoute.Login,
@@ -87,7 +102,7 @@ async function withRoutedServer(
                     {
                         method: HttpMethod.Post,
                         redirect: 'manual',
-                        body: new URLSearchParams(loginForm),
+                        body: new URLSearchParams(form),
                     },
                 );
                 return response.headers
@@ -107,20 +122,40 @@ async function withRoutedServer(
     }
 }
 
-/** An editor connected the way the browser's is, over a `y-websocket` provider. */
-function connectEditor({
+/** Opens the editor page of `name` and gives the id it holds for the file. */
+async function openEditorPage({
     origin,
     cookie,
     name,
 }: Readonly<{origin: string; cookie: string; name: string}>) {
+    const response = await fetch(
+        buildUrl(origin, {
+            pathname: AppRoute.Edit,
+            search: {
+                name,
+            },
+        }).href,
+        {
+            headers: {
+                cookie,
+            },
+        },
+    );
+    return assertWrap.isDefined((await response.text()).match(/data-file-id="([^"]+)"/)?.[1]);
+}
+
+/** An editor connected the way the browser's is, over a `y-websocket` provider. */
+async function connectEditor(params: Readonly<{origin: string; cookie: string; name: string}>) {
+    const fileId = await openEditorPage(params);
     const doc = new Doc();
     const provider = new WebsocketProvider(
-        `${origin.replace('http', 'ws')}${markdownSocketRoute.directory}`,
+        `${params.origin.replace('http', 'ws')}${markdownSocketRoute.directory}`,
         markdownSocketRoute.room,
         doc,
         {
             params: {
-                name,
+                name: params.name,
+                fileId,
             },
             disableBc: true,
             /** The browser sends its session cookie on its own. */
@@ -128,7 +163,7 @@ function connectEditor({
                 constructor(url: string, protocols?: string | string[]) {
                     super(url, protocols, {
                         headers: {
-                            cookie,
+                            cookie: params.cookie,
                         },
                     });
                 }
@@ -180,6 +215,7 @@ async function readRefusalStatus({
                 pathname: `${markdownSocketRoute.directory}/${markdownSocketRoute.room}`,
                 search: {
                     name,
+                    fileId: 'any',
                 },
             }).href,
             {
@@ -268,12 +304,12 @@ describe('markdown editor WebSocket', () => {
     });
     it('syncs two editors and saves the text to the file', async () => {
         await withRoutedServer(async ({origin, documentsDir, logIn}) => {
-            const first = connectEditor({
+            const first = await connectEditor({
                 origin,
                 cookie: await logIn(),
                 name: 'notes.md',
             });
-            const second = connectEditor({
+            const second = await connectEditor({
                 origin,
                 cookie: await logIn(),
                 name: 'notes.md',
@@ -306,7 +342,7 @@ describe('markdown editor WebSocket', () => {
             await writeFile(join(documentsDir, 'pic.png'), 'pic');
             await mkdir(join(documentsDir, 'pics'));
             const cookie = await logIn();
-            const editor = connectEditor({
+            const editor = await connectEditor({
                 origin,
                 cookie,
                 name: 'notes.md',
@@ -342,7 +378,7 @@ describe('markdown editor WebSocket', () => {
     it("moves a file's saved history with it and deletes it with the file", async () => {
         await withRoutedServer(async ({origin, dataDir, documentsDir, hasOpenDocuments, logIn}) => {
             const cookie = await logIn();
-            const editor = connectEditor({
+            const editor = await connectEditor({
                 origin,
                 cookie,
                 name: 'notes.md',
@@ -407,7 +443,7 @@ describe('markdown editor WebSocket', () => {
     });
     it('keeps edits whose save failed until a later save lands, even with no editor left', async () => {
         await withRoutedServer(async ({origin, documentsDir, hasOpenDocuments, logIn}) => {
-            const editor = connectEditor({
+            const editor = await connectEditor({
                 origin,
                 cookie: await logIn(),
                 name: 'notes.md',
@@ -440,7 +476,7 @@ describe('markdown editor WebSocket', () => {
     });
     it("keeps an editor's text whole when it reconnects after the server closed the file", async () => {
         await withRoutedServer(async ({origin, documentsDir, hasOpenDocuments, logIn}) => {
-            const editor = connectEditor({
+            const editor = await connectEditor({
                 origin,
                 cookie: await logIn(),
                 name: 'notes.md',
@@ -475,7 +511,7 @@ describe('markdown editor WebSocket', () => {
     });
     it("keeps a viewer's text whole when it reconnects without having edited", async () => {
         await withRoutedServer(async ({origin, hasOpenDocuments, logIn}) => {
-            const viewer = connectEditor({
+            const viewer = await connectEditor({
                 origin,
                 cookie: await logIn(),
                 name: 'notes.md',
@@ -494,7 +530,7 @@ describe('markdown editor WebSocket', () => {
     });
     it('shows an edit made to the file while no editor had it open', async () => {
         await withRoutedServer(async ({origin, documentsDir, hasOpenDocuments, logIn}) => {
-            const first = connectEditor({
+            const first = await connectEditor({
                 origin,
                 cookie: await logIn(),
                 name: 'notes.md',
@@ -510,7 +546,7 @@ describe('markdown editor WebSocket', () => {
             await waitUntil(() => !hasOpenDocuments());
             await writeFile(join(documentsDir, 'notes.md'), 'changed outside\n');
 
-            const second = connectEditor({
+            const second = await connectEditor({
                 origin,
                 cookie: await logIn(),
                 name: 'notes.md',
@@ -538,11 +574,6 @@ describe('markdown editor WebSocket', () => {
                         cookie,
                         name: 'plain.txt',
                     }),
-                    missing: await readRefusalStatus({
-                        origin,
-                        cookie,
-                        name: 'missing.md',
-                    }),
                     outsideFolder: await readRefusalStatus({
                         origin,
                         cookie,
@@ -552,24 +583,180 @@ describe('markdown editor WebSocket', () => {
                 {
                     withoutSession: HttpStatus.Unauthorized,
                     notMarkdown: HttpStatus.NotFound,
-                    missing: HttpStatus.NotFound,
                     outsideFolder: HttpStatus.NotFound,
                 },
             );
         });
     });
+    it('shows a restricted user the edits of others but drops theirs', async () => {
+        await withRoutedServer(async ({origin, dataDir, documentsDir, fileRecords, logIn}) => {
+            const bob = {
+                name: 'bob',
+                password: 'bob password',
+            };
+            await addUser({
+                dataDir,
+                fileRecords,
+                userName: bob.name,
+                password: bob.password,
+                userRole: UserRole.Restricted,
+            });
+            const aliceEditor = await connectEditor({
+                origin,
+                cookie: await logIn(),
+                name: 'notes.md',
+            });
+            const bobEditor = await connectEditor({
+                origin,
+                cookie: await logIn(bob),
+                name: 'notes.md',
+            });
+            await waitUntil(() => {
+                return [
+                    aliceEditor,
+                    bobEditor,
+                ].every(({text}) => text.toJSON() === 'start\n');
+            });
+
+            bobEditor.text.insert(0, 'bob ');
+            aliceEditor.text.insert(0, 'alice ');
+            await waitUntil(() => bobEditor.text.toJSON().includes('alice '));
+            await waitUntil(async () => {
+                return (await readFile(join(documentsDir, 'notes.md'), 'utf8')).includes('alice ');
+            });
+            const aliceText = aliceEditor.text.toJSON();
+            aliceEditor.disconnect();
+            bobEditor.disconnect();
+
+            assert.deepEquals(
+                {
+                    aliceText,
+                    file: await readFile(join(documentsDir, 'notes.md'), 'utf8'),
+                },
+                {
+                    aliceText: 'alice start\n',
+                    file: 'alice start\n',
+                },
+            );
+        });
+    });
+    it('refuses an editor whose file was replaced by another of the same name', async () => {
+        await withRoutedServer(async ({origin, documentsDir, hasOpenDocuments, logIn}) => {
+            const cookie = await logIn();
+            const editor = await connectEditor({
+                origin,
+                cookie,
+                name: 'notes.md',
+            });
+            await waitUntil(() => editor.text.toJSON() === 'start\n');
+            editor.provider.disconnect();
+            await waitUntil(() => !hasOpenDocuments());
+            const statuses = await awaitedBlockingMap(
+                [
+                    AppRoute.Trash,
+                    AppRoute.CreateDocument,
+                ],
+                async (route) => {
+                    return await postJson({
+                        origin,
+                        cookie,
+                        route,
+                        body: {
+                            name: 'notes.md',
+                        },
+                    });
+                },
+            );
+            const refusal = new DeferredPromise<string>();
+            editor.provider.messageHandlers[messageAuth] = (_encoder, decoder) => {
+                readAuthMessage(decoder, editor.provider.doc, (_doc, reason) => {
+                    refusal.resolve(reason);
+                });
+            };
+            editor.text.insert(0, 'stale ');
+            editor.provider.connect();
+            const reason = await refusal.promise;
+            editor.disconnect();
+            await waitUntil(() => !hasOpenDocuments());
+
+            assert.deepEquals(
+                {
+                    statuses,
+                    reason,
+                    file: await readFile(join(documentsDir, 'notes.md'), 'utf8'),
+                },
+                {
+                    statuses: [
+                        HttpStatus.NoContent,
+                        HttpStatus.NoContent,
+                    ],
+                    reason: SaveRefusal.FileGone,
+                    file: '',
+                },
+            );
+        });
+    });
+    it('does not bring back a file that was deleted while open', async () => {
+        await withRoutedServer(async ({origin, documentsDir, hasOpenDocuments, logIn}) => {
+            const editor = await connectEditor({
+                origin,
+                cookie: await logIn(),
+                name: 'notes.md',
+            });
+            await waitUntil(() => editor.text.toJSON() === 'start\n');
+            await rm(join(documentsDir, 'notes.md'));
+            editor.text.insert(0, 'edited ');
+            await waitUntil(() => !hasOpenDocuments());
+            editor.disconnect();
+
+            assert.deepEquals(await readdir(documentsDir), [
+                'plain.txt',
+            ]);
+        });
+    });
+    it('does not save an edit whose user may no longer change the file', async () => {
+        await withRoutedServer(async ({origin, dataDir, documentsDir, hasOpenDocuments, logIn}) => {
+            const editor = await connectEditor({
+                origin,
+                cookie: await logIn(),
+                name: 'notes.md',
+            });
+            await waitUntil(() => editor.text.toJSON() === 'start\n');
+            await waitUntil(async () => {
+                return (await readdir(join(dataDir, DataEntry.MarkdownHistory)).catch(() => []))
+                    .length;
+            });
+            /** Written directly, since changing a role through the server closes the socket too. */
+            const usersPath = join(dataDir, DataEntry.Users);
+            editor.text.insert(0, 'edited ');
+            await writeFile(
+                usersPath,
+                (await readFile(usersPath, 'utf8')).replaceAll(UserRole.Admin, UserRole.Restricted),
+            );
+            await waitUntil(() => !hasOpenDocuments());
+            editor.disconnect();
+
+            assert.strictEquals(await readFile(join(documentsDir, 'notes.md'), 'utf8'), 'start\n');
+        });
+    });
     it('closes an open socket once its user changes password, and only then', async () => {
         await withRoutedServer(async ({origin, dataDir, hasOpenDocuments, logIn}) => {
+            const cookie = await logIn();
             const socket = new WebSocket(
                 buildUrl(origin.replace('http', 'ws'), {
                     pathname: `${markdownSocketRoute.directory}/${markdownSocketRoute.room}`,
                     search: {
                         name: 'notes.md',
+                        fileId: await openEditorPage({
+                            origin,
+                            cookie,
+                            name: 'notes.md',
+                        }),
                     },
                 }).href,
                 {
                     headers: {
-                        cookie: await logIn(),
+                        cookie,
                     },
                 },
             );

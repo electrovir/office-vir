@@ -19,6 +19,10 @@ export const libraryShape = defineShape({
             ],
         },
     ],
+    /** The folders and documents that the user asking may open but not change. */
+    readOnlyPaths: [
+        '',
+    ],
 });
 
 /** The body of the routes that act on one document or folder. */

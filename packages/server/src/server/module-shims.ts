@@ -4,6 +4,32 @@ import {RequestFilteringHttpAgent, RequestFilteringHttpsAgent} from 'request-fil
 import {serverDir, serverRequire} from './server-require.js';
 import {defaults, types} from './shims/pg-shim.js';
 import {PubsubMemory} from './shims/pubsub-shim.js';
+import {createTokenShim} from './shims/token-shim.js';
+
+/** Resolves modules the way DocService's main file does. */
+const docServiceRequire = createRequire(
+    join(serverDir, 'DocService', 'sources', 'DocsCoServer.js'),
+);
+
+/** Makes every later `require` of `filename` return `exports`. */
+function cacheModule({filename, exports}: Readonly<{filename: string; exports: unknown}>) {
+    const shim = new Module(filename);
+    shim.filename = filename;
+    shim.exports = exports;
+    shim.loaded = true;
+    serverRequire.cache[filename] = shim;
+}
+
+/** Makes DocService refuse editor tokens from before their user's password or role last changed. */
+export function installTokenShim(dataDir: string) {
+    cacheModule({
+        filename: docServiceRequire.resolve('jsonwebtoken'),
+        exports: createTokenShim({
+            jsonWebToken: docServiceRequire('jsonwebtoken'),
+            dataDir,
+        }),
+    });
+}
 
 /**
  * Makes Euro-Office load the shims instead of PostgreSQL's and RabbitMQ's clients, and a newer
@@ -65,11 +91,5 @@ export function installModuleShims({
                 RequestFilteringHttpsAgent,
             },
         },
-    ].forEach(({filename, exports}) => {
-        const shim = new Module(filename);
-        shim.filename = filename;
-        shim.exports = exports;
-        shim.loaded = true;
-        serverRequire.cache[filename] = shim;
-    });
+    ].forEach(cacheModule);
 }

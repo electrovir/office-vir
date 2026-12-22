@@ -15,7 +15,7 @@ import type {IncomingMessage} from 'node:http';
 import {TLSSocket} from 'node:tls';
 import {createLoginLimiter} from './login-limiter.js';
 import {DocServiceSecret, type Secrets} from './secrets.js';
-import {isSessionValid, isUserPassword} from './users.js';
+import {findSessionUser, isUserPassword} from './users.js';
 
 const sessionDuration = {
     days: 30,
@@ -137,12 +137,12 @@ export async function createAuthClient({
             );
         },
         /**
-         * The logged in user's name, from the session cookie alone. Browsers send the cookie only
-         * on same-site requests (it is `SameSite=Strict`), which stands in for a CSRF token: page
-         * loads and the editors' own requests can't add one. `undefined` once the user is removed
-         * or changes their password, even while their cookie is unexpired.
+         * The logged in user, from the session cookie alone. Browsers send the cookie only on
+         * same-site requests (it is `SameSite=Strict`), which stands in for a CSRF token: page
+         * loads and the editors' own requests can't add one. `undefined` once the user is removed,
+         * or their password or role changes, even while their cookie is unexpired.
          */
-        async findSessionUserName(request: SessionRequest) {
+        async findSessionUser(request: SessionRequest) {
             // eslint-disable-next-line @typescript-eslint/no-deprecated -- its replacement requires a CSRF header, which the editors' requests can't carry.
             const session = await insecureExtractUserIdFromCookieAlone<string>({
                 headers: request.headers,
@@ -150,20 +150,19 @@ export async function createAuthClient({
                 cookieName: AuthCookie.Auth,
                 isDev: !isHttpsRequest(request),
             });
-            return session &&
-                check.isString(session.userId) &&
-                (await isSessionValid({
-                    dataDir,
-                    userName: session.userId,
-                    /** Auth-vir stamps every session it starts, so a missing start is never valid. */
-                    sessionStartedAt: session.sessionStartedAt ?? 0,
-                }))
-                ? session.userId
+            return session && check.isString(session.userId)
+                ? await findSessionUser({
+                      dataDir,
+                      userName: session.userId,
+                      /** Auth-vir stamps every session it starts, so a missing start is never valid. */
+                      sessionStartedAt: session.sessionStartedAt ?? 0,
+                  })
                 : undefined;
         },
         /**
          * The token DocService requires on what a browser hands it: the config that opens the
-         * editor, and the images to insert.
+         * editor, and the images to insert. It says when it was issued, since DocService refuses a
+         * config from before its user's password or role last changed.
          */
         async signBrowserToken(claims: Readonly<Record<string, unknown>>) {
             return await new SignJWT({
@@ -172,6 +171,7 @@ export async function createAuthClient({
                 .setProtectedHeader({
                     alg: 'HS256',
                 })
+                .setIssuedAt()
                 .sign(encodeDocServiceSecret(secrets.docService[DocServiceSecret.Inbox]));
         },
         /**

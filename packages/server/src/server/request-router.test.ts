@@ -10,6 +10,8 @@ import {
 } from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
 import {PGlite} from '@electric-sql/pglite';
+import {decodeJwt} from 'jose';
+import {existsSync} from 'node:fs';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer, request, Server} from 'node:http';
 import {tmpdir} from 'node:os';
@@ -17,8 +19,10 @@ import {join} from 'node:path';
 import type {Duplex} from 'node:stream';
 import {isServingOfficeVir} from 'office-vir';
 import {buildUrl, parseUrl} from 'url-vir';
+import {UserRole} from '../user-role.js';
 import {AppRoute} from './app-route.js';
 import {createAuthClient} from './auth.js';
+import {createFileRecords} from './file-records.js';
 import {createMarkdownLinkIndex} from './markdown-link-index.js';
 import {installRequestRouting, routeRequest, stripVersionPrefix} from './request-router.js';
 import {ensureSecrets} from './secrets.js';
@@ -28,6 +32,8 @@ import {
     fetchText,
     logIn,
     logInAlice,
+    logInBob,
+    postJson,
     type TestServer,
     withTestServer,
 } from './test-server.mock.js';
@@ -81,11 +87,14 @@ type CallbackBody = {
 async function postCallback({
     testServer,
     name,
+    fileId,
     body,
     signedBody,
 }: Readonly<{
     testServer: TestServer;
     name: string;
+    /** The id the document had when its editor opened. Defaults to the one it has now. */
+    fileId?: string | undefined;
     body: Readonly<CallbackBody>;
     /** What DocService's token says the body is, when it sends one. */
     signedBody: Readonly<CallbackBody> | undefined;
@@ -96,6 +105,7 @@ async function postCallback({
             route: AppRoute.Callback,
             search: {
                 name,
+                fileId: fileId || (await testServer.fileRecords.ensureId(name)),
             },
         }),
         {
@@ -203,6 +213,7 @@ describe(routeRequest.name, () => {
     it('saves the document the signed copy of a save callback links to', async () => {
         await withTestServer(async (testServer) => {
             await writeFile(join(testServer.documentsDir, 'doc.docx'), 'old');
+            await logInAlice(testServer);
 
             const response = await postCallback({
                 testServer,
@@ -220,6 +231,9 @@ describe(routeRequest.name, () => {
                         testServer,
                         route: '/cache/files/data/saved.docx',
                     }),
+                    users: [
+                        'alice',
+                    ],
                 },
             });
 
@@ -295,6 +309,7 @@ describe(routeRequest.name, () => {
         await withTestServer(async (testServer) => {
             await writeFile(join(testServer.documentsDir, 'doc.docx'), 'old');
 
+            await logInAlice(testServer);
             await postCallback({
                 testServer,
                 name: 'doc.docx',
@@ -305,6 +320,9 @@ describe(routeRequest.name, () => {
                 signedBody: {
                     status: 2,
                     url: 'https://example.com/cache/files/data/saved.docx',
+                    users: [
+                        'alice',
+                    ],
                 },
             });
 
@@ -789,6 +807,112 @@ describe(routeRequest.name, () => {
             );
         });
     });
+    it('saves only for an editor whose file still exists and that a user who may change it edited', async () => {
+        await withTestServer(async (testServer) => {
+            const aliceHeaders = await logInAlice(testServer);
+            const bobHeaders = await logInBob({
+                testServer,
+                userRole: UserRole.Restricted,
+            });
+            const filePath = join(testServer.documentsDir, 'plan.docx');
+            async function postLibrary(route: AppRoute, headers: Readonly<Record<string, string>>) {
+                return await postJson({
+                    testServer,
+                    headers,
+                    route,
+                    body: {
+                        name: 'plan.docx',
+                    },
+                });
+            }
+            async function postSave(users: string[], fileId: string) {
+                const body = {
+                    status: 2,
+                    url: buildRouteUrl({
+                        testServer,
+                        route: '/cache/files/data/saved.docx',
+                    }),
+                    users,
+                };
+                const response = await postCallback({
+                    testServer,
+                    name: 'plan.docx',
+                    fileId,
+                    body,
+                    signedBody: body,
+                });
+                return response.status;
+            }
+            async function save(users: string[], fileId: string) {
+                await writeFile(filePath, 'before');
+                return {
+                    status: await postSave(users, fileId),
+                    isSaved: (await readFile(filePath, 'utf8')) !== 'before',
+                };
+            }
+
+            await postLibrary(AppRoute.CreateDocument, bobHeaders);
+            const bobFileId = await testServer.fileRecords.ensureId('plan.docx');
+            const ownSave = await save(['bob'], bobFileId);
+            assert.strictEquals(
+                await postLibrary(AppRoute.Trash, bobHeaders),
+                HttpStatus.NoContent,
+            );
+            const trashedSave = await postSave(['bob'], bobFileId);
+            const isTrashedFileBack = existsSync(filePath);
+            await postLibrary(AppRoute.CreateDocument, aliceHeaders);
+            const aliceFileId = await testServer.fileRecords.ensureId('plan.docx');
+
+            assert.deepEquals(
+                {
+                    ownSave,
+                    trashedSave,
+                    isTrashedFileBack,
+                    replacedFile: await save(['bob'], bobFileId),
+                    replacedFileByAdmin: await save(['alice'], bobFileId),
+                    notAllowed: await save(['bob'], aliceFileId),
+                    noEditor: await save([], aliceFileId),
+                    besideAllowedEditor: await save(
+                        [
+                            'bob',
+                            'alice',
+                        ],
+                        aliceFileId,
+                    ),
+                    trash: await postLibrary(AppRoute.Trash, bobHeaders),
+                },
+                {
+                    ownSave: {
+                        status: HttpStatus.Ok,
+                        isSaved: true,
+                    },
+                    trashedSave: HttpStatus.Conflict,
+                    isTrashedFileBack: false,
+                    replacedFile: {
+                        status: HttpStatus.Conflict,
+                        isSaved: false,
+                    },
+                    replacedFileByAdmin: {
+                        status: HttpStatus.Conflict,
+                        isSaved: false,
+                    },
+                    notAllowed: {
+                        status: HttpStatus.Forbidden,
+                        isSaved: false,
+                    },
+                    noEditor: {
+                        status: HttpStatus.Forbidden,
+                        isSaved: false,
+                    },
+                    besideAllowedEditor: {
+                        status: HttpStatus.Ok,
+                        isSaved: true,
+                    },
+                    trash: HttpStatus.Forbidden,
+                },
+            );
+        });
+    });
     it('keeps the editing session through a force save and lists the editors a callback names', async () => {
         await withTestServer(async (testServer) => {
             await writeFile(join(testServer.documentsDir, 'doc.docx'), 'old');
@@ -841,6 +965,7 @@ describe(routeRequest.name, () => {
                 },
                 {
                     session: {
+                        fileId: await testServer.fileRecords.ensureId('doc.docx'),
                         key: assertWrap.isDefined(key),
                         hasEditor: true,
                         userNames: editing.users,
@@ -926,6 +1051,92 @@ describe(routeRequest.name, () => {
                     scriptType: 'text/javascript; charset=utf-8',
                     scriptHasEditor: true,
                     euroOfficeScriptPicksImages: true,
+                },
+            );
+        });
+    });
+    it('opens documents for viewing only when their user may not change them', async () => {
+        await withTestServer(async (testServer) => {
+            await Promise.all(
+                [
+                    'notes.md',
+                    'letter.docx',
+                ].map(async (name) => {
+                    await writeFile(join(testServer.documentsDir, name), '');
+                }),
+            );
+            const aliceHeaders = await logInAlice(testServer);
+            const bobHeaders = await logInBob({
+                testServer,
+                userRole: UserRole.Restricted,
+            });
+            async function readEditorAccess(headers: Readonly<Record<string, string>>) {
+                const [
+                    markdownPage,
+                    documentPage,
+                ] = await awaitedBlockingMap(
+                    [
+                        'notes.md',
+                        'letter.docx',
+                    ],
+                    async (name) => {
+                        return (
+                            await fetchText({
+                                testServer,
+                                headers,
+                                route: AppRoute.Edit,
+                                search: {
+                                    name,
+                                },
+                            })
+                        ).body;
+                    },
+                );
+                /** DocService only trusts the signed copy of the config. */
+                const {document, editorConfig} = decodeJwt<{
+                    document: {permissions: Record<string, boolean>};
+                    editorConfig: {mode: string};
+                }>(
+                    assertWrap.isDefined(
+                        /&#34;token&#34;:&#34;([^&]+)&#34;\}/.exec(documentPage || '')?.[1],
+                    ),
+                );
+                return {
+                    markdown: !!markdownPage?.includes('data-read-only'),
+                    mode: editorConfig.mode,
+                    permissions: document.permissions,
+                    hasEditingSession: testServer.editingSessions.has('letter.docx'),
+                };
+            }
+
+            assert.deepEquals(
+                {
+                    bob: await readEditorAccess(bobHeaders),
+                    alice: await readEditorAccess(aliceHeaders),
+                },
+                {
+                    bob: {
+                        markdown: true,
+                        mode: 'view',
+                        permissions: {
+                            edit: false,
+                            review: false,
+                            comment: false,
+                            fillForms: false,
+                        },
+                        hasEditingSession: false,
+                    },
+                    alice: {
+                        markdown: false,
+                        mode: 'edit',
+                        permissions: {
+                            edit: true,
+                            review: true,
+                            comment: true,
+                            fillForms: true,
+                        },
+                        hasEditingSession: true,
+                    },
                 },
             );
         });
@@ -1050,6 +1261,7 @@ describe(installRequestRouting.name, () => {
                 }),
                 editingSessions: new Map(),
                 markdownLinks: await createMarkdownLinkIndex(new PGlite()),
+                fileRecords: await createFileRecords(new PGlite()),
                 secureContext: undefined,
             });
             await saveUser({

@@ -19,6 +19,10 @@ button:hover {background: #255bb8;}
 .error {margin: 0; color: light-dark(#b3261e, #f2b8b5);}
 </style>`;
 
+/** The look of a page whose script renders everything on it. */
+export const appPageStyle =
+    '<style>:root {color-scheme: light dark;} html, body {margin: 0; min-height: 100%;}</style>';
+
 /** Sends a page. `title` is escaped here, while `head` and `body` must already be safe HTML. */
 export function sendHtml(
     response: ServerResponse,

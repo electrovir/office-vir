@@ -1,6 +1,6 @@
 # office-vir
 
-Host a shared document library on your own computer. Everyone with an account can edit the same documents, spreadsheets, presentations, and Markdown files in their browser.
+Host a shared document library on your own computer. People with an account open and edit the same documents, spreadsheets, presentations, and Markdown files in their browser.
 
 ## Install and start
 
@@ -14,15 +14,23 @@ The first run downloads the server and prepares font previews. The launcher runs
 
 Running the command again opens the running server. The launcher checks for updates and switches versions when no documents are open.
 
-## Create an account
+## Create accounts
 
-After the first start, run this in the terminal on the server. Replace `alice` with the login name you want.
+After the first start, create your own account in the terminal on the server. Replace `alice` with the login name you want.
 
 ```sh
 npx --package=office-vir office-vir-add-user --name alice
 ```
 
-Enter a password when prompted, then sign in. Repeat with a different name for each person. Using an existing name resets that person's password and invalidates their previous sessions.
+Enter a password when prompted, then sign in. The first account is an admin. To add more people, click your initial in the top right to open the settings, then choose **Users**. Each person has one of these roles, which an admin can change there. Admins can also reset passwords and remove people.
+
+-   **Admin**: edits every file, adds and removes users, and changes their roles and passwords.
+-   **Normal**: edits every file.
+-   **Restricted**: opens every file, but only edits, renames, moves, or trashes files they created. A folder counts as theirs only when they created it and everything in it. Renaming or moving their file still updates links to it in other users' markdown documents.
+
+Files that were put in the data folder by hand, or were there before roles existed, have no known creator, so restricted users can only open them. Changing someone's role signs them out. Removing someone keeps their files, which then have no known creator either.
+
+Resetting someone's password also signs them out. If no admin can sign in, run the command again with an admin's name to set a new password.
 
 ## Serve over HTTPS
 
@@ -100,4 +108,4 @@ Check `launcher.log` in the data folder if startup fails. At startup and once a 
 
 ## Licenses
 
-This package is licensed `(MIT OR CC0-1.0)`. The server it downloads contains [Euro-Office](https://github.com/Euro-Office), which is licensed AGPL-3.0 and is based on the original ONLYOFFICE software by Ascensio System SIA. The modifications office-vir makes to it are under the same license. office-vir is not affiliated with Euro-Office or ONLYOFFICE. See the [notices](https://github.com/electrovir/office-vir/blob/HEAD/packages/server/NOTICE.md) for what a release changes, where its source code is, and the licenses of the other software in it. A running server shows the same notices under **About and licenses** in the account menu.
+This package is licensed `(MIT OR CC0-1.0)`. The server it downloads contains [Euro-Office](https://github.com/Euro-Office), which is licensed AGPL-3.0 and is based on the original ONLYOFFICE software by Ascensio System SIA. The modifications office-vir makes to it are under the same license. office-vir is not affiliated with Euro-Office or ONLYOFFICE. See the [notices](https://github.com/electrovir/office-vir/blob/HEAD/packages/server/NOTICE.md) for what a release changes, where its source code is, and the licenses of the other software in it. A running server shows the same notices under **About and licenses** in the settings.

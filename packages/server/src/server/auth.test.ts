@@ -1,4 +1,5 @@
 import {assert, assertWrap} from '@augment-vir/assert';
+import {omitObjectKeys} from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
 import {jwtVerify, SignJWT} from 'jose';
 import {mkdtemp, rm} from 'node:fs/promises';
@@ -6,6 +7,7 @@ import {Socket} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {TLSSocket} from 'node:tls';
+import {UserRole} from '../user-role.js';
 import {createAuthClient} from './auth.js';
 import {defineEuroOfficeConfig} from './euro-office-config.js';
 import {DocServiceSecret, ensureSecrets} from './secrets.js';
@@ -46,7 +48,7 @@ describe(createAuthClient.name, () => {
                 password: 'family-test',
             });
 
-            const userNames = await Promise.all(
+            const users = await Promise.all(
                 [
                     new Socket(),
                     new TLSSocket(new Socket()),
@@ -63,7 +65,7 @@ describe(createAuthClient.name, () => {
                         password: 'family-test',
                     });
                     socket.destroy();
-                    return await authClient.findSessionUserName({
+                    return await authClient.findSessionUser({
                         socket,
                         headers: {
                             ...request.headers,
@@ -76,9 +78,15 @@ describe(createAuthClient.name, () => {
                 }),
             );
 
-            assert.deepEquals(userNames, [
-                'alice',
-                'alice',
+            assert.deepEquals(users, [
+                {
+                    userName: 'alice',
+                    userRole: UserRole.Admin,
+                },
+                {
+                    userName: 'alice',
+                    userRole: UserRole.Admin,
+                },
             ]);
         } finally {
             await rm(dataDir, {
@@ -101,9 +109,10 @@ describe(createAuthClient.name, () => {
             new TextEncoder().encode(serviceSecrets[DocServiceSecret.Inbox].string),
         );
 
+        assert.isDefined(payload.iat);
         assert.deepEquals(
             {
-                payload,
+                payload: omitObjectKeys(payload, ['iat']),
                 algorithm: protectedHeader.alg,
             },
             {

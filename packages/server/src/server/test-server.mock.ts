@@ -8,13 +8,15 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {buildUrl, UrlEncoding} from 'url-vir';
 import {DataEntry} from '../file-paths.js';
+import {type UserRole} from '../user-role.js';
 import {AppRoute, type EditingSession} from './app-route.js';
 import {createAuthClient} from './auth.js';
+import {createFileRecords} from './file-records.js';
 import {createMarkdownLinkIndex} from './markdown-link-index.js';
 import {createMarkdownSessions} from './markdown-sessions.js';
 import {routeRequest} from './request-router.js';
 import {DocServiceSecret, ensureSecrets} from './secrets.js';
-import {saveUser} from './users.js';
+import {addUser, saveUser} from './users.js';
 
 /**
  * Serves the app routes from a fresh data folder. Requests that would go to DocService get a
@@ -30,12 +32,14 @@ async function startTestServer() {
         dataDir,
     });
     const editingSessions = new Map<string, EditingSession>();
+    const database = new PGlite();
+    const markdownLinks = await createMarkdownLinkIndex(database);
+    const fileRecords = await createFileRecords(database);
     const markdownSessions = createMarkdownSessions({
         documentsDir,
         dataDir,
+        fileRecords,
     });
-    const database = new PGlite();
-    const markdownLinks = await createMarkdownLinkIndex(database);
     const server = createServer();
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const origin = buildUrl('http://127.0.0.1', {
@@ -52,6 +56,7 @@ async function startTestServer() {
             editingSessions,
             markdownSessions,
             markdownLinks,
+            fileRecords,
             forward() {
                 response.end(`forwarded ${request.url}`);
             },
@@ -68,6 +73,7 @@ async function startTestServer() {
         origin,
         editingSessions,
         markdownSessions,
+        fileRecords,
         /** Signs `payload` the way DocService signs its requests to load and save documents. */
         async signDocServiceToken(payload: Readonly<Record<string, unknown>>) {
             return await new SignJWT({
@@ -142,6 +148,26 @@ export async function fetchText({
     };
 }
 
+/** POSTs `body` as JSON to one of the server's own routes, giving the status it answers with. */
+export async function postJson({
+    headers,
+    body,
+    ...route
+}: Readonly<
+    Parameters<typeof buildRouteUrl>[0] & {
+        headers: Readonly<Record<string, string>>;
+        body: unknown;
+    }
+>) {
+    return (
+        await fetch(buildRouteUrl(route), {
+            method: HttpMethod.Post,
+            headers,
+            body: JSON.stringify(body),
+        })
+    ).status;
+}
+
 export async function logIn({
     testServer,
     userName,
@@ -186,7 +212,10 @@ export function buildCookieHeader(response: Readonly<Response>) {
         .join('; ');
 }
 
-/** Saves the user `alice` and logs her in, giving the headers her browser would send after. */
+/**
+ * Saves the user `alice` and logs her in, giving the headers her browser would send after. Saved
+ * first, she is an admin.
+ */
 export async function logInAlice(testServer: TestServer) {
     await saveUser({
         dataDir: testServer.dataDir,
@@ -198,6 +227,29 @@ export async function logInAlice(testServer: TestServer) {
             await logIn({
                 testServer,
                 password: 'correct password',
+            }),
+        ),
+    };
+}
+
+/** Adds the user `bob` as `userRole` and logs him in. Call it after {@link logInAlice}. */
+export async function logInBob({
+    testServer,
+    userRole,
+}: Readonly<{testServer: TestServer; userRole: UserRole}>) {
+    await addUser({
+        dataDir: testServer.dataDir,
+        fileRecords: testServer.fileRecords,
+        userName: 'bob',
+        password: 'bob password',
+        userRole,
+    });
+    return {
+        cookie: buildCookieHeader(
+            await logIn({
+                testServer,
+                userName: 'bob',
+                password: 'bob password',
             }),
         ),
     };

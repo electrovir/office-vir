@@ -4,7 +4,6 @@ import {
     extractErrorMessage,
     extractExtension,
     getEnumValues,
-    HttpMethod,
     type PartialWithUndefined,
 } from '@augment-vir/common';
 import {convertDuration, createFullDateInUserTimezone} from 'date-vir';
@@ -29,7 +28,6 @@ import {
     LucideFolderPlusIcon,
     LucideHouseIcon,
     LucideImageIcon,
-    LucideInfoIcon,
     LucideLayoutGridIcon,
     LucideListIcon,
     LucideLogOutIcon,
@@ -59,7 +57,7 @@ import {
     viraTheme,
     ViraThemeClient,
 } from 'vira';
-import {type libraryShape, type moveRequestShape, type pathRequestShape} from '../library-api.js';
+import {type libraryShape} from '../library-api.js';
 import {AppRoute} from '../server/app-route.js';
 import {
     DocumentExtension,
@@ -67,16 +65,17 @@ import {
     ImageExtension,
     isStoredFile,
 } from '../server/document-formats.js';
+import {listParentFolders} from '../util/list-parent-folders.js';
 import {
     buildRoute,
     fetchLibrary,
     findBaseName,
     findParentFolder,
     joinPath,
-    sendRequest,
+    postJson,
     uploadFile,
 } from './library-client.js';
-import {officeStyles} from './office-styles.js';
+import {dialogStyles, errorStyles, officeStyles} from './office-styles.js';
 
 type Library = typeof libraryShape.runtimeType;
 
@@ -207,26 +206,6 @@ type Dialog = {
 /** The extension a renamed document or image keeps. A folder's name has none, even with a dot. */
 function findRenameSuffix({path, isFolder}: Readonly<Dialog>) {
     return isFolder ? '' : extractExtension(assertWrap.isDefined(path)).extension;
-}
-
-/** The body each route {@link postJson} sends to takes. */
-type PostBodies = Record<
-    AppRoute.CreateDocument | AppRoute.CreateFolder | AppRoute.Trash,
-    typeof pathRequestShape.runtimeType
-> &
-    Record<AppRoute.Move, typeof moveRequestShape.runtimeType>;
-
-async function postJson<const Route extends keyof PostBodies>(
-    route: Route,
-    body: Readonly<PostBodies[Route]>,
-) {
-    await sendRequest(buildRoute(route), {
-        method: HttpMethod.Post,
-        headers: {
-            'content-type': 'application/json',
-        },
-        body: JSON.stringify(body),
-    });
 }
 
 /** Opens a document in its editor, or shows an image, which has no editor. */
@@ -417,9 +396,8 @@ export const OfficeVirHome = defineElement<{
         }
 
         .top {
-            & .users ${ViraMenuTrigger} {
-                margin-right: 14px;
-                cursor: pointer;
+            & a.user {
+                text-decoration: none;
             }
 
             & h1 {
@@ -496,11 +474,6 @@ export const OfficeVirHome = defineElement<{
             align-items: center;
             justify-content: space-between;
             gap: 8px;
-            padding: 8px 16px;
-            border-radius: 8px;
-            background-color: ${viraTheme.colors['vira-red-behind-bg-lowest-contrast'].background
-                .value};
-            color: ${viraTheme.colors['vira-red-behind-bg-lowest-contrast'].foreground.value};
         }
 
         .list {
@@ -675,18 +648,8 @@ export const OfficeVirHome = defineElement<{
             opacity: 0.7;
         }
 
-        .dialog-body {
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-            min-width: 300px;
-        }
-
-        .dialog-buttons {
-            display: flex;
-            justify-content: flex-end;
-            gap: 8px;
-        }
+        ${dialogStyles}
+        ${errorStyles}
 
         input[type='file'] {
             display: none;
@@ -857,6 +820,8 @@ export const OfficeVirHome = defineElement<{
               })
             : undefined;
 
+        const readOnlyPaths = new Set(state.library?.readOnlyPaths);
+
         /** Wraps an item's own markup so that right clicking it opens the item's actions. */
         function renderWithContextMenu({
             entry: {path, storedFile},
@@ -865,6 +830,14 @@ export const OfficeVirHome = defineElement<{
             entry: Readonly<Entry>;
             content: HtmlInterpolation;
         }>) {
+            const isReadOnly = readOnlyPaths.has(path);
+            const readOnlyTooltip = isReadOnly
+                ? tooltip(
+                      storedFile
+                          ? 'You can only change files that you created.'
+                          : 'You can only change folders that you created and that hold only your files.',
+                  )
+                : nothing;
             return html`
                 <${ViraMenuTrigger.assign({
                     trigger: PopoverTrigger.ContextMenu,
@@ -896,7 +869,9 @@ export const OfficeVirHome = defineElement<{
                         : nothing}
                     <${ViraMenuItem.assign({
                         iconOverride: LucidePencilIcon,
+                        disabled: isReadOnly,
                     })}
+                        ${readOnlyTooltip}
                         data-test-id="rename"
                         ${listen(ViraMenuItem.events.activate, () => {
                             openDialog({
@@ -913,7 +888,9 @@ export const OfficeVirHome = defineElement<{
                     </${ViraMenuItem}>
                     <${ViraMenuItem.assign({
                         iconOverride: LucideFolderInputIcon,
+                        disabled: isReadOnly,
                     })}
+                        ${readOnlyTooltip}
                         ${listen(ViraMenuItem.events.activate, () => {
                             openDialog({
                                 type: DialogType.Move,
@@ -926,7 +903,9 @@ export const OfficeVirHome = defineElement<{
                     </${ViraMenuItem}>
                     <${ViraMenuItem.assign({
                         iconOverride: LucideTrashIcon,
+                        disabled: isReadOnly,
                     })}
+                        ${readOnlyTooltip}
                         data-test-id="trash"
                         ${listen(ViraMenuItem.events.activate, () => {
                             openDialog({
@@ -1316,12 +1295,13 @@ export const OfficeVirHome = defineElement<{
         }
 
         /** The open folder and each folder above it, outermost first. */
-        const folderPaths = state.folder
-            .split('/')
-            .filter(Boolean)
-            .map((segment, index, segments) => {
-                return segments.slice(0, index + 1).join('/');
-            });
+        const openFolder = state.folder.split('/').filter(Boolean).join('/');
+        const folderPaths = openFolder
+            ? [
+                  ...listParentFolders(openFolder),
+                  openFolder,
+              ]
+            : [];
 
         return html`
             <header class="top">
@@ -1345,26 +1325,15 @@ export const OfficeVirHome = defineElement<{
                             })}></${ViraIcon}>
                         </button>
                     </form>
-                    <${ViraMenuTrigger}>
-                        <span
-                            class="user"
-                            slot=${ViraMenuTrigger.slotNames['vira-menu-trigger-trigger']}
-                            data-test-id="account"
-                            ${tooltip(inputs.userName)}
-                        >
-                            ${inputs.userName.slice(0, 1).toUpperCase()}
-                        </span>
-                        <${ViraMenuItem.assign({
-                            iconOverride: LucideInfoIcon,
-                        })}
-                            data-test-id="about"
-                            ${listen(ViraMenuItem.events.activate, () => {
-                                globalThis.location.href = AppRoute.About;
-                            })}
-                        >
-                            About and licenses
-                        </${ViraMenuItem}>
-                    </${ViraMenuTrigger}>
+                    <a
+                        class="user"
+                        href=${AppRoute.Settings}
+                        aria-label="Settings"
+                        data-test-id="account"
+                        ${tooltip(`${inputs.userName}: settings`)}
+                    >
+                        ${inputs.userName.slice(0, 1).toUpperCase()}
+                    </a>
                 </div>
             </header>
             <nav class="breadcrumbs" aria-label="Folder">

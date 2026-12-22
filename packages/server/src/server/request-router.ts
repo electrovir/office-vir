@@ -8,16 +8,15 @@ import {
     type SelectFrom,
 } from '@augment-vir/common';
 import type {AnyDuration} from 'date-vir';
-import {stat} from 'node:fs/promises';
 import {type IncomingMessage, Server, type ServerResponse} from 'node:http';
 import type {Socket} from 'node:net';
-import {join} from 'node:path';
 import type {Duplex} from 'node:stream';
 import {type SecureContext, TLSSocket} from 'node:tls';
 import {buildUrl, UrlEncoding} from 'url-vir';
 import {WebSocketServer} from 'ws';
 import {vendorRootDir} from '../file-paths.js';
 import {markdownSocketPath} from '../markdown-socket-route.js';
+import {userRoles} from '../user-role.js';
 import {aboutRoutes} from './about-routes.js';
 import {
     type AccessGrant,
@@ -32,11 +31,13 @@ import {browserScriptRoutes} from './browser-bundles.js';
 import {Editor, findDocumentFromUrl} from './document-formats.js';
 import {documentsRoutes} from './documents-routes.js';
 import {serveEditorAsset} from './editor-assets.js';
+import {canModifyPath, findSaveRefusal} from './file-permissions.js';
 import {serveGeneratedFontFile} from './generated-font-files.js';
 import {imageRoutes} from './image-routes.js';
 import {libraryRoutes} from './library-routes.js';
 import {loginRoutes} from './login-routes.js';
-import {createMarkdownSessions} from './markdown-sessions.js';
+import {createMarkdownSessions, refuseMarkdownSocket} from './markdown-sessions.js';
+import {settingsRoutes} from './settings-routes.js';
 import {watchUsers} from './users.js';
 
 const appRoutes = {
@@ -45,6 +46,7 @@ const appRoutes = {
     ...libraryRoutes,
     ...imageRoutes,
     ...browserScriptRoutes,
+    ...settingsRoutes,
     ...aboutRoutes,
 } as const satisfies Record<AppRoute, RouteDefinition>;
 
@@ -171,7 +173,7 @@ function rejectWithoutSession({request, response, url}: Readonly<RouteContext>) 
 const accessChecks: {
     [Access in RouteAccess]: {
         findGrant(context: Readonly<RouteContext>): Promise<AccessGrant[Access] | undefined>;
-        reject(context: Readonly<RouteContext>): void;
+        reject(context: Readonly<RouteContext>): MaybePromise<void>;
     };
 } = {
     [RouteAccess.Public]: {
@@ -184,14 +186,26 @@ const accessChecks: {
     },
     [RouteAccess.Session]: {
         async findGrant({request, authClient}) {
-            const userName = await authClient.findSessionUserName(request);
-            return userName
-                ? {
-                      userName,
-                  }
-                : undefined;
+            return await authClient.findSessionUser(request);
         },
         reject: rejectWithoutSession,
+    },
+    [RouteAccess.Admin]: {
+        async findGrant({request, authClient}) {
+            const user = await authClient.findSessionUser(request);
+            return user && userRoles[user.userRole].canManageUsers ? user : undefined;
+        },
+        async reject(context) {
+            if (await context.authClient.findSessionUser(context.request)) {
+                context.response
+                    .writeHead(HttpStatus.Forbidden, {
+                        'content-type': 'text/plain; charset=utf-8',
+                    })
+                    .end('Only an admin can do this.');
+            } else {
+                rejectWithoutSession(context);
+            }
+        },
     },
     [RouteAccess.DocService]: {
         async findGrant({request, authClient}) {
@@ -238,7 +252,7 @@ export async function routeRequest({
         const route: RouteDefinition = appRoutes[url.pathname];
         const grant = await accessChecks[route.access].findGrant(context);
         if (!grant) {
-            accessChecks[route.access].reject(context);
+            await accessChecks[route.access].reject(context);
             return;
         }
         try {
@@ -263,7 +277,7 @@ export async function routeRequest({
         }
     } else if (signedLinkPrefixes.some((prefix) => baseContext.request.url?.startsWith(prefix))) {
         forward();
-    } else if (await baseContext.authClient.findSessionUserName(baseContext.request)) {
+    } else if (await baseContext.authClient.findSessionUser(baseContext.request)) {
         if (isVersioned && (await serveEditorAsset(context, vendorRootDir))) {
             return;
         }
@@ -281,53 +295,81 @@ const maxMarkdownMessageSize = {
 } as const satisfies AnyByteSize;
 
 /**
- * Joins a WebSocket upgrade to the open markdown file its `name` query parameter names. A name that
- * is not a markdown document in the documents folder gets a 404.
+ * Joins a WebSocket upgrade to the open markdown file its `name` query parameter names, as long as
+ * the file still has the id in its `fileId` query parameter. A name that is not a markdown document
+ * gets a 404. Browsers hide why an upgrade failed, so an editor whose file is gone is connected
+ * just long enough to be told.
  */
 async function upgradeMarkdownSocket({
     request,
     socket,
     head,
     url,
+    dataDir,
     documentsDir,
+    fileRecords,
     markdownSocketServer,
     markdownSessions,
-    userName,
+    user,
 }: Readonly<
-    SelectFrom<RouteContext, {url: true; documentsDir: true; markdownSessions: true}> & {
+    SelectFrom<
+        RouteContext,
+        {
+            url: true;
+            dataDir: true;
+            documentsDir: true;
+            fileRecords: true;
+            markdownSessions: true;
+        }
+    > & {
         request: IncomingMessage;
         socket: Duplex;
         head: Buffer;
         markdownSocketServer: WebSocketServer;
-        userName: string;
+        user: AccessGrant[RouteAccess.Session];
     }
 >) {
     const document = findDocumentFromUrl(url);
-    const isMarkdownFile =
-        document?.format.editor === Editor.Markdown &&
-        (await stat(join(documentsDir, document.name)).then(
-            (stats) => stats.isFile(),
-            () => false,
-        ));
-    if (document && isMarkdownFile) {
-        markdownSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+    const fileId = url.searchParams.get('fileId');
+    if (document?.format.editor !== Editor.Markdown || !fileId) {
+        socket.end(`HTTP/1.1 ${HttpStatus.NotFound} Not Found\r\n\r\n`);
+        return;
+    }
+    const refusal = await findSaveRefusal({
+        path: document.name,
+        fileId,
+        editorNames: undefined,
+        dataDir,
+        documentsDir,
+        fileRecords,
+    });
+    const isReadOnly = !(await canModifyPath({
+        ...user,
+        path: document.name,
+        documentsDir,
+        fileRecords,
+    }));
+    markdownSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+        if (refusal) {
+            refuseMarkdownSocket(webSocket, refusal);
+        } else {
             markdownSessions.connect({
                 name: document.name,
+                fileId,
                 socket: webSocket,
-                userName,
+                userName: user.userName,
+                isReadOnly,
             });
-        });
-    } else {
-        socket.end(`HTTP/1.1 ${HttpStatus.NotFound} Not Found\r\n\r\n`);
-    }
+        }
+    });
 }
 
 /**
  * Routes every request DocService's HTTP server gets through {@link routeRequest}, and refuses
  * WebSocket upgrades without a session. An open WebSocket is closed once its session ends, such as
- * when its user changes password or is removed. Past that check, upgrades to the markdown editor's
- * socket are served here and every other one goes to DocService. DocService creates its server
- * itself, so this hooks every `http.Server` in the process.
+ * when its user is removed, or their password or role changes. Past that check, upgrades to the
+ * markdown editor's socket are served here and every other one goes to DocService. DocService
+ * creates its server itself, so this hooks every `http.Server` in the process.
  */
 export function installRequestRouting({
     secureContext,
@@ -353,7 +395,7 @@ export function installRequestRouting({
                         socket,
                         request,
                     ]) => {
-                        if (!(await params.authClient.findSessionUserName(request))) {
+                        if (!(await params.authClient.findSessionUser(request))) {
                             socket.destroy();
                         }
                     },
@@ -428,10 +470,10 @@ export function installRequestRouting({
             stripVersionPrefix(request);
             setForwardedProto(request);
             params.authClient
-                .findSessionUserName(request)
-                .then(async (userName) => {
+                .findSessionUser(request)
+                .then(async (user) => {
                     const url = URL.parse(request.url || '/', params.internalOrigin);
-                    if (!userName) {
+                    if (!user) {
                         socket.end(`HTTP/1.1 ${HttpStatus.Unauthorized} Unauthorized\r\n\r\n`);
                         return;
                     } else if (socket.destroyed) {
@@ -448,10 +490,12 @@ export function installRequestRouting({
                             socket,
                             head,
                             url,
+                            dataDir: params.dataDir,
                             documentsDir: params.documentsDir,
+                            fileRecords: params.fileRecords,
                             markdownSocketServer,
                             markdownSessions,
-                            userName,
+                            user,
                         });
                     } else {
                         originalEmit.call(this, event, ...args);

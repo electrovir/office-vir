@@ -10,10 +10,10 @@ import {
     findMovedPath,
 } from '../markdown-links.js';
 import {replaceFile} from '../util/replace-file.js';
+import {createDatabaseQuery} from './database-query.js';
 import {Editor, findDocumentFormat} from './document-formats.js';
 import type {MarkdownSessions} from './markdown-sessions.js';
 import {listSafeEntries} from './safe-entries.js';
-import {acquireConnection} from './shims/pg-shim.js';
 
 /**
  * Remembers, in `database`, which files each markdown document links to or shows as an image, so
@@ -23,15 +23,7 @@ import {acquireConnection} from './shims/pg-shim.js';
  * Its table is in its own schema, away from the tables DocService keeps in the same database.
  */
 export async function createMarkdownLinkIndex(database: PGlite) {
-    /** DocService's clients share this one connection, so each query waits for their transactions. */
-    async function query<Row>(sql: string, params: ReadonlyArray<unknown> = []) {
-        const release = await acquireConnection();
-        try {
-            return (await database.query<Row>(sql, [...params])).rows;
-        } finally {
-            release();
-        }
-    }
+    const query = createDatabaseQuery(database);
 
     await database.exec(
         [

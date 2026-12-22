@@ -15,8 +15,15 @@ import {pipeline} from 'node:stream/promises';
 import {assertWrapValidShape, defineShape, optionalShape} from 'object-shape-tester';
 import {limitByteSize} from 'update-vir';
 import {buildUrl, parseUrl} from 'url-vir';
+import {saveRefusals} from '../save-refusal.js';
 import {replaceFile} from '../util/replace-file.js';
-import {AppRoute, RouteAccess, type RouteContext, type RouteDefinition} from './app-route.js';
+import {
+    AppRoute,
+    RequestError,
+    RouteAccess,
+    type RouteContext,
+    type RouteDefinition,
+} from './app-route.js';
 import {
     type DocumentFormat,
     Editor,
@@ -24,6 +31,7 @@ import {
     readDocumentFromUrl,
     readStoredFileName,
 } from './document-formats.js';
+import {canModifyPath, findSaveRefusal} from './file-permissions.js';
 import {escapeHtml, sendHtml} from './html.js';
 import {buildDocumentUrl, sendJson, wrapFileErrors} from './route-helpers.js';
 
@@ -103,7 +111,10 @@ type EditorPageParams<Format extends DocumentFormat> = Readonly<
         {response: true; internalOrigin: true; authClient: true; editingSessions: true}
     > & {
         name: string;
+        fileId: string;
         userName: string;
+        /** The user may open the document but not change it. */
+        isReadOnly: boolean;
         format: Format;
     }
 >;
@@ -118,21 +129,49 @@ const editorPages: {
     [Editor.Markdown]: sendMarkdownEditorPage,
 };
 
+/** The editing session of `name`, unless it is for another file that had the name before. */
+function findEditingSession({
+    name,
+    fileId,
+    editingSessions,
+}: Readonly<
+    SelectFrom<RouteContext, {editingSessions: true}> & {
+        name: string;
+        fileId: string;
+    }
+>) {
+    const session = editingSessions.get(name);
+    return session?.fileId === fileId ? session : undefined;
+}
+
 async function sendEuroOfficeEditorPage({
     response,
     name,
+    fileId,
     userName,
+    isReadOnly,
     format,
     internalOrigin,
     authClient,
     editingSessions,
 }: EditorPageParams<Extract<DocumentFormat, {editor: Editor.EuroOffice}>>) {
-    const session = editingSessions.get(name) || {
+    const session = findEditingSession({
+        name,
+        fileId,
+        editingSessions,
+    }) || {
+        fileId,
         key: globalThis.crypto.randomUUID(),
         hasEditor: false,
         userNames: [],
     };
-    editingSessions.set(name, session);
+    /**
+     * DocService never reports a viewer leaving, so a session that only had viewers would never
+     * end, and its key would keep opening the file as it was then.
+     */
+    if (!isReadOnly) {
+        editingSessions.set(name, session);
+    }
     const editorConfig = {
         document: {
             fileType: extractExtension(name).extension.slice(1),
@@ -143,12 +182,21 @@ async function sendEuroOfficeEditorPage({
                 name,
                 origin: internalOrigin,
             }),
+            /** DocService refuses changes from an editor whose token has none of these. */
+            permissions: {
+                edit: !isReadOnly,
+                review: !isReadOnly,
+                comment: !isReadOnly,
+                fillForms: !isReadOnly,
+            },
         },
         documentType: format.euroOfficeType,
         editorConfig: {
+            mode: isReadOnly ? 'view' : 'edit',
             callbackUrl: buildDocumentUrl({
                 route: AppRoute.Callback,
                 name,
+                fileId,
                 origin: internalOrigin,
             }),
             user: {
@@ -186,7 +234,9 @@ async function sendEuroOfficeEditorPage({
 function sendMarkdownEditorPage({
     response,
     name,
+    fileId,
     userName,
+    isReadOnly,
 }: EditorPageParams<Extract<DocumentFormat, {editor: Editor.Markdown}>>) {
     sendHtml(response, {
         title: basename(name),
@@ -194,8 +244,50 @@ function sendMarkdownEditorPage({
             '<style>html, body {margin: 0; height: 100%;} body {display: flex; flex-direction: column;} main {display: flex; flex-grow: 1; min-height: 0;} #editor, #preview {flex-grow: 1; flex-basis: 0; min-width: 0;} #preview {border: none; border-left: 1px solid rgb(128 128 128 / 40%);} .cm-scroller {overflow: auto;}</style>',
             `<script type="module" src="${AppRoute.MarkdownScript}"></script>`,
         ].join(''),
-        body: `<main><div id="editor" data-name="${escapeHtml(name)}" data-user="${escapeHtml(userName)}"></div></main>`,
+        body: `<main><div id="editor" data-name="${escapeHtml(name)}" data-file-id="${escapeHtml(fileId)}" data-user="${escapeHtml(userName)}"${isReadOnly ? ' data-read-only' : ''}></div></main>`,
     });
+}
+
+/** Reads the document that DocService saved at `savedUrl`. */
+async function downloadSavedDocument({
+    name,
+    savedUrl,
+    internalOrigin,
+}: Readonly<{name: string; savedUrl: string; internalOrigin: string}>) {
+    /**
+     * DocService links the saved document on whichever host and protocol the editor reached it on,
+     * but serves it from this same process, so only its path and query are kept.
+     */
+    const savedFileUrl = parseUrl(savedUrl);
+    const download = await fetch(
+        buildUrl(internalOrigin, {
+            pathname: savedFileUrl.pathname,
+            search: savedFileUrl.search,
+        }).href,
+        {
+            signal: AbortSignal.timeout(
+                convertDuration(
+                    {
+                        minutes: 2,
+                    },
+                    {
+                        milliseconds: true,
+                    },
+                ).milliseconds,
+            ),
+        },
+    );
+    if (!download.ok || !download.body) {
+        throw new Error(`Downloading the saved ${name} failed with ${download.status}.`);
+    }
+    /** Read in full first, so a failed download leaves the file as it was. */
+    return await buffer(
+        limitByteSize({
+            chunks: download.body,
+            maxSize: maxDocumentSize,
+            tooLargeMessage: `The saved ${name} is too large.`,
+        }),
+    );
 }
 
 /** Opens, loads, and saves the documents in the documents folder. */
@@ -213,7 +305,7 @@ export const documentsRoutes = {
     },
     [AppRoute.Edit]: {
         access: RouteAccess.Session,
-        async handle({url, documentsDir, ...context}) {
+        async handle({url, documentsDir, userName, userRole, fileRecords, ...context}) {
             const {name, format} = readDocumentFromUrl(url);
             await wrapFileErrors(name, () => access(join(documentsDir, name)));
             /** Each page takes the format of its own editor. */
@@ -226,6 +318,15 @@ export const documentsRoutes = {
             )({
                 ...context,
                 name,
+                fileId: await fileRecords.ensureId(name),
+                userName,
+                isReadOnly: !(await canModifyPath({
+                    path: name,
+                    documentsDir,
+                    userName,
+                    userRole,
+                    fileRecords,
+                })),
                 format,
             });
         },
@@ -252,72 +353,70 @@ export const documentsRoutes = {
         async handle({
             response,
             url,
+            dataDir,
             documentsDir,
             internalOrigin,
             docServicePayload,
             editingSessions,
+            fileRecords,
         }) {
             const {name} = readDocumentFromUrl(url);
+            const fileId = url.searchParams.get('fileId') || '';
             /** The token's copy of the body, since the body itself is unsigned. */
             const body = assertWrapValidShape(docServicePayload, callbackBodyShape);
             const status = check.isEnumValue(body.status, DocumentStatus)
                 ? documentStatuses[body.status]
                 : undefined;
-            if (status?.hasSavedFile && body.url) {
-                /**
-                 * DocService links the saved document on whichever host and protocol the editor
-                 * reached it on, but serves it from this same process, so only its path and query
-                 * are kept.
-                 */
-                const savedFileUrl = parseUrl(body.url);
-                const download = await fetch(
-                    buildUrl(internalOrigin, {
-                        pathname: savedFileUrl.pathname,
-                        search: savedFileUrl.search,
-                    }).href,
-                    {
-                        signal: AbortSignal.timeout(
-                            convertDuration(
-                                {
-                                    minutes: 2,
-                                },
-                                {
-                                    milliseconds: true,
-                                },
-                            ).milliseconds,
-                        ),
-                    },
-                );
-                if (!download.ok || !download.body) {
-                    throw new Error(
-                        `Downloading the saved ${name} failed with ${download.status}.`,
-                    );
-                }
+            const savedUrl = status?.hasSavedFile ? body.url : undefined;
+            const contents =
+                savedUrl &&
+                (await downloadSavedDocument({
+                    name,
+                    savedUrl,
+                    internalOrigin,
+                }));
+            /** Right before the write, since the download can take a while. */
+            const refusal = await findSaveRefusal({
+                path: name,
+                fileId,
+                editorNames: contents
+                    ? [
+                          ...(findEditingSession({
+                              name,
+                              fileId,
+                              editingSessions,
+                          })?.userNames || []),
+                          ...(body.users || []),
+                      ]
+                    : undefined,
+                dataDir,
+                documentsDir,
+                fileRecords,
+            });
+            if (contents && !refusal) {
                 await replaceFile({
                     filePath: join(documentsDir, name),
-                    /** Read in full first, so a failed download leaves the file as it was. */
-                    contents: await buffer(
-                        limitByteSize({
-                            chunks: download.body,
-                            maxSize: maxDocumentSize,
-                            tooLargeMessage: `The saved ${name} is too large.`,
-                        }),
-                    ),
+                    contents,
                 });
             }
             /** Only after the save, so the next editor to open gets a new key and the saved file. */
-            if (status?.isSessionEnd) {
+            const session = findEditingSession({
+                name,
+                fileId,
+                editingSessions,
+            });
+            if (session && status?.isSessionEnd) {
                 editingSessions.delete(name);
-            } else {
-                const session = editingSessions.get(name);
-                if (session) {
-                    editingSessions.set(name, {
-                        ...session,
-                        hasEditor: true,
-                        userNames:
-                            status?.listsEditors && body.users ? body.users : session.userNames,
-                    });
-                }
+            } else if (session) {
+                editingSessions.set(name, {
+                    ...session,
+                    hasEditor: true,
+                    userNames: status?.listsEditors && body.users ? body.users : session.userNames,
+                });
+            }
+            if (refusal) {
+                /** DocService warns the document's editors about any answer but success. */
+                throw new RequestError(saveRefusals[refusal]);
             }
             sendJson(response, {
                 error: 0,

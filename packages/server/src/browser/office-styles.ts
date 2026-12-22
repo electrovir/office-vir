@@ -1,6 +1,6 @@
 // cspell:words segoe
 import {css} from 'element-vir';
-import {ViraIcon} from 'vira';
+import {ViraIcon, viraTheme} from 'vira';
 
 /** The colors and sizes are Euro-Office's light and dark theme values. */
 export const officeStyles = css`
@@ -166,5 +166,32 @@ export const officeStyles = css`
         color: white;
         background-color: var(--user-color);
         font-size: 10px;
+    }
+`;
+
+/** Lays out what a `ViraModal` holds. */
+export const dialogStyles = css`
+    .dialog-body {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        min-width: 300px;
+    }
+
+    .dialog-buttons {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+    }
+`;
+
+/** Styles the message about what went wrong. */
+export const errorStyles = css`
+    .error {
+        padding: 8px 16px;
+        border-radius: 8px;
+        background-color: ${viraTheme.colors['vira-red-behind-bg-lowest-contrast'].background
+            .value};
+        color: ${viraTheme.colors['vira-red-behind-bg-lowest-contrast'].foreground.value};
     }
 `;

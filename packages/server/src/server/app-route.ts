@@ -1,6 +1,8 @@
 import type {HttpStatus, MaybePromise} from '@augment-vir/common';
 import type {IncomingMessage, ServerResponse} from 'node:http';
+import type {UserRole} from '../user-role.js';
 import type {AuthClient} from './auth.js';
+import type {FileRecords} from './file-records.js';
 import type {MarkdownLinkIndex} from './markdown-link-index.js';
 import type {MarkdownSessions} from './markdown-sessions.js';
 
@@ -26,10 +28,21 @@ export enum AppRoute {
     RemoteImage = '/documents/remote-image',
     ImageInsert = '/documents/api/image-insert',
     EuroOfficeScript = '/documents/euro-office-editor.js',
+    Settings = '/settings',
+    SettingsUsers = '/settings/users',
+    SettingsScript = '/settings/settings.js',
+    Users = '/settings/api/users',
+    AddUser = '/settings/api/add-user',
+    SetUserRole = '/settings/api/set-user-role',
+    SetUserPassword = '/settings/api/set-user-password',
+    RemoveUser = '/settings/api/remove-user',
     About = '/about',
     License = '/about/license',
     Notice = '/about/notice',
 }
+
+/** The pages that the settings script renders. */
+export type SettingsPageRoute = AppRoute.Settings | AppRoute.SettingsUsers;
 
 /** Who may reach a route. */
 export enum RouteAccess {
@@ -37,6 +50,8 @@ export enum RouteAccess {
     Public = 'public',
     /** A logged in user. */
     Session = 'session',
+    /** A logged in user who may manage users. */
+    Admin = 'admin',
     /** DocService itself, which has no session and signs its requests instead. */
     DocService = 'docService',
 }
@@ -54,10 +69,13 @@ export type RouteContext = {
     editingSessions: Map<string, EditingSession>;
     markdownSessions: MarkdownSessions;
     markdownLinks: MarkdownLinkIndex;
+    fileRecords: FileRecords;
 };
 
 /** A Euro-Office editing session of one document. */
 export type EditingSession = {
+    /** The id of the file it opened. Another file can take the document's name meanwhile. */
+    fileId: string;
     /**
      * Euro-Office's `document.key`. Every editor that opens a document with the same key joins the
      * same session.
@@ -77,7 +95,9 @@ export type AccessGrant = {
     [RouteAccess.Public]: object;
     [RouteAccess.Session]: {
         userName: string;
+        userRole: UserRole;
     };
+    [RouteAccess.Admin]: AccessGrant[RouteAccess.Session];
     [RouteAccess.DocService]: {
         /** The `payload` of DocService's signed token, not yet checked against any shape. */
         docServicePayload: unknown;

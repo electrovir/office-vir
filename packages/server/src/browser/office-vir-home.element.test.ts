@@ -1,10 +1,13 @@
+// cspell:word contenteditable
 import {assert, waitUntil} from '@augment-vir/assert';
+import {HttpMethod} from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
 import {mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {AppRoute} from '../server/app-route.js';
-import {buildRouteUrl, logInAlice, withTestServer} from '../server/test-server.mock.js';
+import {buildRouteUrl, logInAlice, logInBob, withTestServer} from '../server/test-server.mock.js';
+import {UserRole} from '../user-role.js';
 
 /** A valid 1x1 PNG, so the editor, preview, and PDF all have a real image to load. */
 const png =
@@ -302,24 +305,84 @@ describe('document dashboard', () => {
             }
         });
     });
-    it('reaches the legal notices from the account menu', async () => {
+    it('offers a restricted user changes only to their own files', async () => {
         await withTestServer(async (testServer) => {
+            await writeFile(join(testServer.documentsDir, 'shared.md'), 'shared text');
+            await logInAlice(testServer);
+            const headers = await logInBob({
+                testServer,
+                userRole: UserRole.Restricted,
+            });
+            await fetch(
+                buildRouteUrl({
+                    testServer,
+                    route: AppRoute.CreateDocument,
+                }),
+                {
+                    method: HttpMethod.Post,
+                    headers,
+                    body: JSON.stringify({
+                        name: 'own.md',
+                    }),
+                },
+            );
             const browser = await chromium.launch();
             try {
                 const page = await browser.newPage({
-                    extraHTTPHeaders: await logInAlice(testServer),
+                    extraHTTPHeaders: headers,
                 });
+                await page.routeWebSocket('**/*', () => {});
                 await page.goto(
                     buildRouteUrl({
                         testServer,
                         route: AppRoute.List,
                     }),
                 );
-                await page.locator('[data-test-id=account]').click();
-                await page.locator('[data-test-id=about]').click();
-                await page.waitForURL(`**${AppRoute.About}`);
-                assert.isTrue(
-                    (await page.locator('main').innerText()).includes('Ascensio System SIA'),
+                await page.locator('[data-test-id=view-list]').click();
+                async function countDialogsAfterRename(name: string) {
+                    const row = page.locator('[data-test-id=document-row]', {
+                        hasText: name,
+                    });
+                    await row.click({
+                        button: 'right',
+                    });
+                    await page.locator('[data-test-id=rename]:visible').click({
+                        /** Playwright waits for a disabled item to become enabled. */
+                        force: true,
+                    });
+                    const count = await page.locator('[data-test-id=dialog-submit]').count();
+                    await page.keyboard.press('Escape');
+                    return count;
+                }
+                const sharedDialogs = await countDialogsAfterRename('shared');
+                const ownDialogs = await countDialogsAfterRename('own');
+
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.Edit,
+                        search: {
+                            name: 'shared.md',
+                        },
+                    }),
+                );
+                await page.locator('[data-test-id=view-only]').waitFor();
+
+                assert.deepEquals(
+                    {
+                        sharedDialogs,
+                        ownDialogs,
+                        isEditable: await page
+                            .locator('#editor .cm-content')
+                            .getAttribute('contenteditable'),
+                        imageButtons: await page.locator('[data-test-id=insert-image]').count(),
+                    },
+                    {
+                        sharedDialogs: 0,
+                        ownDialogs: 1,
+                        isEditable: 'false',
+                        imageButtons: 0,
+                    },
                 );
             } finally {
                 await browser.close();

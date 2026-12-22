@@ -57,6 +57,8 @@ export const OfficeVirEditorBar = defineElement<{
     isPreviewOpen: boolean;
     canUndo: boolean;
     canRedo: boolean;
+    /** Hides everything that changes the document. */
+    isReadOnly: boolean;
 }>()({
     tagName: 'office-vir-editor-bar',
     events: {
@@ -265,51 +267,64 @@ export const OfficeVirEditorBar = defineElement<{
             </div>
         `;
         const panels = {
-            [RibbonTab.File]: downloads,
-            [RibbonTab.Home]: html`
-                <div class="group">
-                    <button
-                        aria-label="Bold"
-                        ${tooltip('Bold')}
-                        ${listen('click', () => wrap('**'))}
-                    >
-                        <b>B</b>
-                    </button>
-                    <button
-                        aria-label="Italic"
-                        ${tooltip('Italic')}
-                        ${listen('click', () => wrap('*'))}
-                    >
-                        <i>I</i>
-                    </button>
-                    ${iconButton('Strikethrough', LucideStrikethroughIcon, () => wrap('~~'))}
-                    ${iconButton('Inline code', LucideCodeIcon, () => wrap('`'))}
-                </div>
-                <div class="group">
-                    ${iconButton('Bulleted list', LucideListIcon, () => prefix('- '))}
-                    ${iconButton('Numbered list', LucideListOrderedIcon, () => prefix('1. '))}
-                    ${iconButton('Task list', LucideListChecksIcon, () => prefix('- [ ] '))}
-                    ${iconButton('Quote', LucideQuoteIcon, () => prefix('> '))}
-                </div>
-                ${linksAndImages}
-                <div class="styles">
-                    <button ${listen('click', () => prefix('', true))}>Normal</button>
-                    <button ${listen('click', () => prefix('# ', true))}>Heading 1</button>
-                    <button ${listen('click', () => prefix('## ', true))}>Heading 2</button>
-                </div>
-            `,
-            [RibbonTab.Insert]: html`
-                ${linksAndImages}
-                <div class="group">
-                    <button ${listen('click', () => wrap('\n\n```\n', '\n```\n\n'))}>
-                        Code block
-                    </button>
-                    <button ${listen('click', () => wrap('\n\n---\n\n', ''))}>
-                        Horizontal rule
-                    </button>
-                </div>
-            `,
-        } satisfies Record<RibbonTab, HtmlInterpolation>;
+            [RibbonTab.File]: {
+                changesDocument: false,
+                content: downloads,
+            },
+            [RibbonTab.Home]: {
+                changesDocument: true,
+                content: html`
+                    <div class="group">
+                        <button
+                            aria-label="Bold"
+                            ${tooltip('Bold')}
+                            ${listen('click', () => wrap('**'))}
+                        >
+                            <b>B</b>
+                        </button>
+                        <button
+                            aria-label="Italic"
+                            ${tooltip('Italic')}
+                            ${listen('click', () => wrap('*'))}
+                        >
+                            <i>I</i>
+                        </button>
+                        ${iconButton('Strikethrough', LucideStrikethroughIcon, () => wrap('~~'))}
+                        ${iconButton('Inline code', LucideCodeIcon, () => wrap('`'))}
+                    </div>
+                    <div class="group">
+                        ${iconButton('Bulleted list', LucideListIcon, () => prefix('- '))}
+                        ${iconButton('Numbered list', LucideListOrderedIcon, () => prefix('1. '))}
+                        ${iconButton('Task list', LucideListChecksIcon, () => prefix('- [ ] '))}
+                        ${iconButton('Quote', LucideQuoteIcon, () => prefix('> '))}
+                    </div>
+                    ${linksAndImages}
+                    <div class="styles">
+                        <button ${listen('click', () => prefix('', true))}>Normal</button>
+                        <button ${listen('click', () => prefix('# ', true))}>Heading 1</button>
+                        <button ${listen('click', () => prefix('## ', true))}>Heading 2</button>
+                    </div>
+                `,
+            },
+            [RibbonTab.Insert]: {
+                changesDocument: true,
+                content: html`
+                    ${linksAndImages}
+                    <div class="group">
+                        <button ${listen('click', () => wrap('\n\n```\n', '\n```\n\n'))}>
+                            Code block
+                        </button>
+                        <button ${listen('click', () => wrap('\n\n---\n\n', ''))}>
+                            Horizontal rule
+                        </button>
+                    </div>
+                `,
+            },
+        } satisfies Record<RibbonTab, {changesDocument: boolean; content: HtmlInterpolation}>;
+        const shownTabs = getEnumValues(RibbonTab).filter((tab) => {
+            return !inputs.isReadOnly || !panels[tab].changesDocument;
+        });
+        const openTab = shownTabs.includes(state.tab) ? state.tab : shownTabs[0];
 
         return html`
             <div class="top">
@@ -359,6 +374,16 @@ export const OfficeVirEditorBar = defineElement<{
                     )}
                 </div>
                 <span class="title">${inputs.fileName}</span>
+                ${inputs.isReadOnly
+                    ? html`
+                          <span
+                              data-test-id="view-only"
+                              ${tooltip('You can only edit files that you created.')}
+                          >
+                              View only
+                          </span>
+                      `
+                    : nothing}
                 <div class="users">
                     ${inputs.userNames.map((userName) => {
                         return html`
@@ -376,10 +401,10 @@ export const OfficeVirEditorBar = defineElement<{
                 </div>
             </div>
             <nav>
-                ${getEnumValues(RibbonTab).map((tab) => {
+                ${shownTabs.map((tab) => {
                     return html`
                         <button
-                            aria-current=${tab === state.tab}
+                            aria-current=${tab === openTab}
                             ${listen('click', () => {
                                 return updateState({
                                     tab,
@@ -408,7 +433,7 @@ export const OfficeVirEditorBar = defineElement<{
                     Preview
                 </button>
             </nav>
-            <div class="ribbon">${panels[state.tab]}</div>
+            <div class="ribbon">${openTab ? panels[openTab].content : nothing}</div>
         `;
     },
 });

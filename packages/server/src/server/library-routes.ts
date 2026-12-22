@@ -17,8 +17,10 @@ import {buffer} from 'node:stream/consumers';
 import {pipeline} from 'node:stream/promises';
 import {limitByteSize} from 'update-vir';
 import {DataEntry, newFileTemplateDir} from '../file-paths.js';
-import {type libraryShape, moveRequestShape, pathRequestShape} from '../library-api.js';
+import {type libraryShape} from '../library-api.js';
+import {postRequestShapes} from '../post-request-shapes.js';
 import {
+    type AccessGrant,
     AppRoute,
     RequestError,
     RouteAccess,
@@ -36,7 +38,8 @@ import {
     readDocument,
     readStoredFileName,
 } from './document-formats.js';
-import {escapeHtml, sendHtml} from './html.js';
+import {assertCanModifyPath, findReadOnlyPaths} from './file-permissions.js';
+import {appPageStyle, escapeHtml, sendHtml} from './html.js';
 import {imageSniffSize, sniffImageContentType} from './image-content.js';
 import {rewriteMovedLinks} from './markdown-link-index.js';
 import {
@@ -192,6 +195,26 @@ async function listMarkdownDocuments({
     ).filter((name) => findDocumentFormat(name)?.editor === Editor.Markdown);
 }
 
+/**
+ * Stores a new document, image, or folder and records `userName` as its creator. `write` stores it,
+ * and gives the path it is stored at.
+ */
+async function createEntry({
+    userName,
+    fileRecords,
+    write,
+}: Readonly<
+    SelectFrom<RouteContext, {fileRecords: true}> &
+        SelectFrom<AccessGrant[RouteAccess.Session], {userName: true}> & {
+            write: () => Promise<string>;
+        }
+>) {
+    await fileRecords.record({
+        path: await write(),
+        userName,
+    });
+}
+
 /** The home page and the routes it uses to browse and change the documents folder. */
 export const libraryRoutes = {
     [AppRoute.List]: {
@@ -200,7 +223,7 @@ export const libraryRoutes = {
             sendHtml(response, {
                 title: 'office-vir',
                 head: [
-                    '<style>:root {color-scheme: light dark;} html, body {margin: 0; min-height: 100%;}</style>',
+                    appPageStyle,
                     `<script type="module" src="${AppRoute.HomeScript}"></script>`,
                 ].join(''),
                 body: `<div id="home" data-user="${escapeHtml(userName)}"></div>`,
@@ -209,7 +232,15 @@ export const libraryRoutes = {
     },
     [AppRoute.Library]: {
         access: RouteAccess.Session,
-        async handle({response, documentsDir, editingSessions, markdownSessions}) {
+        async handle({
+            response,
+            documentsDir,
+            editingSessions,
+            markdownSessions,
+            userName,
+            userRole,
+            fileRecords,
+        }) {
             const paths = await listSafeEntries(documentsDir);
             const openDocuments = listOpenDocuments({
                 editingSessions,
@@ -237,92 +268,125 @@ export const libraryRoutes = {
             sendJson(response, {
                 folders: paths.filter(({entry}) => entry.isDirectory()).map(({path}) => path),
                 documents: documents.filter(check.isTruthy),
+                readOnlyPaths: [
+                    ...(await findReadOnlyPaths({
+                        paths: paths.map(({path}) => path),
+                        userName,
+                        userRole,
+                        fileRecords,
+                    })),
+                ],
             } satisfies typeof libraryShape.runtimeType);
         },
     },
     [AppRoute.CreateDocument]: {
         access: RouteAccess.Session,
-        async handle({request, response, documentsDir}) {
-            const {name, format} = readDocument(
-                (
-                    await readJsonRequest({
-                        request,
-                        shape: pathRequestShape,
-                    })
-                ).name,
-            );
-            await wrapFileErrors(name, () => {
-                return documentCreators[format.editor](join(documentsDir, name));
+        async handle({request, response, documentsDir, userName, fileRecords}) {
+            const body = await readJsonRequest({
+                request,
+                shape: postRequestShapes[AppRoute.CreateDocument],
+            });
+            await createEntry({
+                userName,
+                fileRecords,
+                async write() {
+                    const {name, format} = readDocument(body.name);
+                    await wrapFileErrors(name, () => {
+                        return documentCreators[format.editor](join(documentsDir, name));
+                    });
+                    return name;
+                },
             });
             response.writeHead(HttpStatus.NoContent).end();
         },
     },
     [AppRoute.CreateFolder]: {
         access: RouteAccess.Session,
-        async handle({request, response, documentsDir}) {
+        async handle({request, response, documentsDir, userName, fileRecords}) {
             const name = readSafePath(
                 (
                     await readJsonRequest({
                         request,
-                        shape: pathRequestShape,
+                        shape: postRequestShapes[AppRoute.CreateFolder],
                     })
                 ).name,
             );
-            await wrapFileErrors(name, () => mkdir(join(documentsDir, name)));
+            await createEntry({
+                userName,
+                fileRecords,
+                async write() {
+                    await wrapFileErrors(name, () => mkdir(join(documentsDir, name)));
+                    return name;
+                },
+            });
             response.writeHead(HttpStatus.NoContent).end();
         },
     },
     /** Takes the file as the raw body, and its name as the `name` query parameter. */
     [AppRoute.Upload]: {
         access: RouteAccess.Session,
-        async handle({request, response, url, documentsDir}) {
+        async handle({request, response, url, documentsDir, userName, fileRecords}) {
             assertPost(request);
-            const name = readStoredFileName(url);
-            const imageContentType = findImageContentType(name);
-            const maxSize = imageContentType ? maxImageSize : maxDocumentSize;
-            if (
-                Number(request.headers['content-length']) >
-                convertByteSize(maxSize, {
-                    bytes: true,
-                }).bytes
-            ) {
-                throw new RequestError({
-                    status: HttpStatus.PayloadTooLarge,
-                    message: `'${name}' is too large.`,
-                });
-            }
-            /** Hidden, so the documents list skips it until it is complete. */
-            const temporaryPath = join(documentsDir, dirname(name), `.upload-${createUuidV4()}`);
-            try {
-                await wrapFileErrors(name, async () => {
-                    await pipeline(
-                        limitByteSize({
-                            chunks: request,
-                            maxSize,
-                            tooLargeMessage: `'${name}' is too large.`,
-                        }),
-                        createWriteStream(temporaryPath, {
-                            flags: 'wx',
-                        }),
-                    );
+            await createEntry({
+                userName,
+                fileRecords,
+                async write() {
+                    const name = readStoredFileName(url);
+                    const imageContentType = findImageContentType(name);
+                    const maxSize = imageContentType ? maxImageSize : maxDocumentSize;
                     if (
-                        imageContentType &&
-                        imageContentType !==
-                            sniffImageContentType(await readFileHead(temporaryPath))
+                        Number(request.headers['content-length']) >
+                        convertByteSize(maxSize, {
+                            bytes: true,
+                        }).bytes
                     ) {
                         throw new RequestError({
-                            status: HttpStatus.UnsupportedMediaType,
-                            message: `'${name}' does not hold the kind of image its name says.`,
+                            status: HttpStatus.PayloadTooLarge,
+                            message: `'${name}' is too large.`,
                         });
                     }
-                    /** Unlike `rename`, `link` refuses to replace a document that has this name. */
-                    await link(temporaryPath, join(documentsDir, name));
-                });
-            } finally {
-                await rm(temporaryPath, {
-                    force: true,
-                });
-            }
+                    /** Hidden, so the documents list skips it until it is complete. */
+                    const temporaryPath = join(
+                        documentsDir,
+                        dirname(name),
+                        `.upload-${createUuidV4()}`,
+                    );
+                    try {
+                        await wrapFileErrors(name, async () => {
+                            await pipeline(
+                                limitByteSize({
+                                    chunks: request,
+                                    maxSize,
+                                    tooLargeMessage: `'${name}' is too large.`,
+                                }),
+                                createWriteStream(temporaryPath, {
+                                    flags: 'wx',
+                                }),
+                            );
+                            if (
+                                imageContentType &&
+                                imageContentType !==
+                                    sniffImageContentType(await readFileHead(temporaryPath))
+                            ) {
+                                throw new RequestError({
+                                    status: HttpStatus.UnsupportedMediaType,
+                                    message: `'${name}' does not hold the kind of image its name says.`,
+                                });
+                            }
+                            /**
+                             * Unlike `rename`, `link` refuses to replace a document that has this
+                             * name.
+                             */
+                            await link(temporaryPath, join(documentsDir, name));
+                        });
+                    } finally {
+                        await rm(temporaryPath, {
+                            force: true,
+                        });
+                    }
+                    return name;
+                },
+            });
             response.writeHead(HttpStatus.NoContent).end();
         },
     },
@@ -352,10 +416,13 @@ export const libraryRoutes = {
             editingSessions,
             markdownSessions,
             markdownLinks,
+            userName,
+            userRole,
+            fileRecords,
         }) {
             const body = await readJsonRequest({
                 request,
-                shape: moveRequestShape,
+                shape: postRequestShapes[AppRoute.Move],
             });
             const from = readSafePath(body.from);
             const to = readSafePath(body.to);
@@ -380,6 +447,13 @@ export const libraryRoutes = {
                     message: `'${from}' can't move inside itself.`,
                 });
             }
+            await assertCanModifyPath({
+                path: from,
+                documentsDir,
+                userName,
+                userRole,
+                fileRecords,
+            });
             assertNotOpen({
                 path: from,
                 editingSessions,
@@ -421,6 +495,10 @@ export const libraryRoutes = {
                     return rename(join(documentsDir, from), join(documentsDir, to));
                 });
             }
+            await fileRecords.move({
+                from,
+                to,
+            });
             forgetSessions({
                 path: from,
                 editingSessions,
@@ -459,16 +537,26 @@ export const libraryRoutes = {
             documentsDir,
             editingSessions,
             markdownSessions,
+            userName,
+            userRole,
+            fileRecords,
         }) {
             const name = readSafePath(
                 (
                     await readJsonRequest({
                         request,
-                        shape: pathRequestShape,
+                        shape: postRequestShapes[AppRoute.Trash],
                     })
                 ).name,
             );
             const stats = await wrapFileErrors(name, () => lstat(join(documentsDir, name)));
+            await assertCanModifyPath({
+                path: name,
+                documentsDir,
+                userName,
+                userRole,
+                fileRecords,
+            });
             assertNotOpen({
                 path: name,
                 editingSessions,
@@ -484,6 +572,7 @@ export const libraryRoutes = {
                 recursive: true,
             });
             await rename(join(documentsDir, name), trashPath);
+            await fileRecords.forget(name);
             forgetSessions({
                 path: name,
                 editingSessions,

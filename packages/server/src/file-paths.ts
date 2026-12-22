@@ -64,6 +64,7 @@ export enum BrowserScript {
     MarkdownEditor = 'markdown-editor',
     EuroOfficeEditor = 'euro-office-editor',
     Home = 'home',
+    Settings = 'settings',
 }
 
 /** The entry file in `src/browser` that each {@link BrowserScript} is bundled from. */

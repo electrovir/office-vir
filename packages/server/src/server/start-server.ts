@@ -20,16 +20,18 @@ import {createAuthClient} from './auth.js';
 import {startConverterProcess} from './converter-process.js';
 import {lockDataDir, lockDir} from './data-dir-lock.js';
 import {defineEuroOfficeConfig} from './euro-office-config.js';
+import {createFileRecords} from './file-records.js';
 import {watchFolders} from './font-watcher.js';
 import {generateFonts, listFontFolders} from './generated-fonts.js';
 import {readHttpsCertificate} from './https-certificate.js';
 import {createMarkdownLinkIndex} from './markdown-link-index.js';
-import {installModuleShims} from './module-shims.js';
+import {installModuleShims, installTokenShim} from './module-shims.js';
 import {installRequestRouting} from './request-router.js';
 import {ensureSecrets} from './secrets.js';
 import {serverDir, serverRequire} from './server-require.js';
 import {connectPgShim, Pool} from './shims/pg-shim.js';
 import {TaskQueueMemory} from './shims/task-queue-shim.js';
+import {backfillUserRoles} from './users.js';
 
 /** The parts of a `tracing:net.server.listen:asyncStart` message this server reads. */
 const listenMessageShape = defineShape({
@@ -84,7 +86,7 @@ function reportServerStart(port: number) {
 /**
  * Runs Euro-Office's DocService in this process and its FileConverter in a child process that this
  * one restarts, with PGlite in place of PostgreSQL and in-memory queues in place of RabbitMQ.
- * Documents in `dataDir/documents` are listed at `/documents/`.
+ * Documents in `dataDir/documents` are listed at `/documents`.
  *
  * When run by the launcher, it reports its {@link ServerStart} and answers the launcher's
  * {@link LauncherQuestion}s over IPC.
@@ -108,6 +110,7 @@ export async function startServer({dataDir, port, httpsCertPath}: Readonly<Serve
         recursive: true,
     });
 
+    await backfillUserRoles(dataDir);
     const secrets = await ensureSecrets(dataDir);
     const internalOrigin = buildUrl('http://localhost', {
         port,
@@ -138,6 +141,7 @@ export async function startServer({dataDir, port, httpsCertPath}: Readonly<Serve
         Pool,
         TaskQueue: TaskQueueMemory,
     });
+    installTokenShim(dataDir);
     const database = new PGlite(join(dataDir, DataEntry.Pglite));
     await database.waitReady;
     await database.exec(
@@ -148,6 +152,7 @@ export async function startServer({dataDir, port, httpsCertPath}: Readonly<Serve
         dataDir,
         documentsDir,
         markdownLinks: await createMarkdownLinkIndex(database),
+        fileRecords: await createFileRecords(database),
         authClient: await createAuthClient({
             secrets,
             dataDir,

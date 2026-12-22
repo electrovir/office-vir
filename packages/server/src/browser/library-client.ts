@@ -2,7 +2,9 @@ import {extractExtension, HttpMethod, HttpStatus} from '@augment-vir/common';
 import {assertWrapValidShape} from 'object-shape-tester';
 import {buildUrl, UrlEncoding} from 'url-vir';
 import {libraryShape} from '../library-api.js';
+import {type postRequestShapes} from '../post-request-shapes.js';
 import {AppRoute} from '../server/app-route.js';
+import {usersListShape} from '../users-api.js';
 
 /** The path of `name` inside `folder`, where `''` is the documents folder itself. */
 export function joinPath({folder, name}: Readonly<{folder: string; name: string}>) {
@@ -44,10 +46,35 @@ export async function sendRequest(url: string, request: Readonly<RequestInit>) {
     return response;
 }
 
+/** The body each route {@link postJson} sends to takes. */
+type PostBodies = {
+    [Route in keyof typeof postRequestShapes]: (typeof postRequestShapes)[Route]['runtimeType'];
+};
+
+export async function postJson<const Route extends keyof PostBodies>(
+    route: Route,
+    body: Readonly<PostBodies[Route]>,
+) {
+    await sendRequest(buildRoute(route), {
+        method: HttpMethod.Post,
+        headers: {
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+    });
+}
+
 export async function fetchLibrary() {
     return assertWrapValidShape(
         await (await sendRequest(buildRoute(AppRoute.Library), {})).json(),
         libraryShape,
+    );
+}
+
+export async function fetchUsers() {
+    return assertWrapValidShape(
+        await (await sendRequest(buildRoute(AppRoute.Users), {})).json(),
+        usersListShape,
     );
 }
 

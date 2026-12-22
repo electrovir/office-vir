@@ -7,17 +7,19 @@ import {
     removeDuplicates,
 } from '@augment-vir/common';
 import {markdown} from '@codemirror/lang-markdown';
-import {EditorSelection} from '@codemirror/state';
+import {Compartment, EditorSelection, EditorState} from '@codemirror/state';
 import {keymap} from '@codemirror/view';
 import {basicSetup, EditorView} from 'codemirror';
 import {marked} from 'marked';
 import {buildUrl} from 'url-vir';
 import {viraTheme} from 'vira';
 import {yCollab, yUndoManagerKeymap} from 'y-codemirror.next';
-import {WebsocketProvider} from 'y-websocket';
+import {readAuthMessage} from 'y-protocols/auth.js';
+import {messageAuth, WebsocketProvider} from 'y-websocket';
 import {Doc, UndoManager} from 'yjs';
 import {buildImageUrl, buildLinkReference} from '../markdown-links.js';
 import {markdownSocketRoute, markdownTextName} from '../markdown-socket-route.js';
+import {SaveRefusal, saveRefusals} from '../save-refusal.js';
 import {findImageContentType} from '../server/document-formats.js';
 import {findBaseName, findParentFolder, uploadImage} from './library-client.js';
 import {downloadMarkdownPdf} from './markdown-pdf.js';
@@ -26,8 +28,16 @@ import {pickImage} from './office-vir-image-picker.element.js';
 
 const root = document.querySelector<HTMLElement>('#editor');
 const documentName = root?.dataset.name || '';
-if (!documentName || !root?.dataset.user) {
-    throw new Error('The markdown editor page is missing its document name or user.');
+if (!documentName || !root?.dataset.user || !root.dataset.fileId) {
+    throw new Error('The markdown editor page is missing its document name, file id, or user.');
+}
+
+/**
+ * The server ignores every change from a user who may not edit the document. It can turn read-only
+ * while it is open.
+ */
+function isReadOnly() {
+    return root?.dataset.readOnly != undefined;
 }
 
 const doc = new Doc();
@@ -44,9 +54,15 @@ const provider = new WebsocketProvider(
         disableBc: true,
         params: {
             name: documentName,
+            fileId: root.dataset.fileId,
         },
     },
 );
+provider.messageHandlers[messageAuth] = (_encoder, decoder) => {
+    readAuthMessage(decoder, doc, (_doc, reason: string) => {
+        stopEditing(check.isEnumValue(reason, SaveRefusal) ? reason : SaveRefusal.NoPermission);
+    });
+};
 provider.awareness.setLocalStateField('user', {
     name: root.dataset.user,
     ...pickUserColor(root.dataset.user),
@@ -107,6 +123,7 @@ function updateBar() {
         canUndo: undoManager.canUndo(),
         canRedo: undoManager.canRedo(),
         isPreviewOpen: !preview.hidden,
+        isReadOnly: isReadOnly(),
         userNames: removeDuplicates(
             [...provider.awareness.getStates().values()]
                 .map((state) => {
@@ -202,6 +219,9 @@ function insertImages(imageNames: ReadonlyArray<string>) {
  * any, which is when the paste or drop that brought them must not also insert them as text.
  */
 function insertImageFiles(files: FileList | undefined) {
+    if (isReadOnly()) {
+        return false;
+    }
     const images = [...(files || [])].filter((file) => findImageContentType(file.name));
     if (images.length) {
         void uploadAndInsertImages(images);
@@ -259,6 +279,11 @@ const foreground = String(viraTheme.colors['theme-default'].foreground.value);
 const raisedBackground = String(
     viraTheme.colors['vira-grey-behind-bg-lowest-contrast'].background.value,
 );
+const readOnlyExtensions = [
+    EditorState.readOnly.of(true),
+    EditorView.editable.of(false),
+];
+const editingLock = new Compartment();
 const editor = new EditorView({
     parent: root,
     doc: text.toJSON(),
@@ -273,6 +298,7 @@ const editor = new EditorView({
                 return insertImageFiles(event.dataTransfer?.files);
             },
         }),
+        editingLock.of(isReadOnly() ? readOnlyExtensions : []),
         EditorView.lineWrapping,
         /** CodeMirror's own theme is light only, so this follows the bar's light or dark colors. */
         EditorView.theme({
@@ -306,3 +332,22 @@ const editor = new EditorView({
         }),
     ],
 });
+
+/**
+ * Stops an editor that the server refuses to save. It disconnects, since its text can no longer
+ * merge with the server's, but keeps the text so that the user can still download it.
+ */
+function stopEditing(refusal: SaveRefusal) {
+    if (isReadOnly() && saveRefusals[refusal].isViewable) {
+        return;
+    }
+    provider.disconnect();
+    if (root) {
+        root.dataset.readOnly = '';
+    }
+    editor.dispatch({
+        effects: editingLock.reconfigure(readOnlyExtensions),
+    });
+    updateBar();
+    globalThis.alert(saveRefusals[refusal].message);
+}

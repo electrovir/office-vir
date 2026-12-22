@@ -2,7 +2,7 @@
 import {check} from '@augment-vir/assert';
 import {log} from '@augment-vir/common';
 import {convertDuration} from 'date-vir';
-import {createDecoder, readVarUint, readVarUint8Array} from 'lib0/decoding.js';
+import {createDecoder, peekVarUint, readVarUint, readVarUint8Array} from 'lib0/decoding.js';
 import {simpleDiffString} from 'lib0/diff.js';
 import {createEncoder, toUint8Array, writeVarUint, writeVarUint8Array} from 'lib0/encoding.js';
 import {createHash} from 'node:crypto';
@@ -10,27 +10,40 @@ import {mkdir, readFile, rename, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {hasErrorCode} from 'office-vir';
 import type {RawData, WebSocket} from 'ws';
+import {writePermissionDenied} from 'y-protocols/auth.js';
 import {
     applyAwarenessUpdate,
     Awareness,
     encodeAwarenessUpdate,
     removeAwarenessStates,
 } from 'y-protocols/awareness.js';
-import {readSyncMessage, writeSyncStep1, writeUpdate} from 'y-protocols/sync.js';
+import {
+    messageYjsSyncStep1,
+    readSyncMessage,
+    writeSyncStep1,
+    writeUpdate,
+} from 'y-protocols/sync.js';
 import {applyUpdate, Doc, encodeStateAsUpdate} from 'yjs';
 import {DataEntry} from '../file-paths.js';
 import type {TextEdit} from '../markdown-links.js';
 import {markdownTextName} from '../markdown-socket-route.js';
+import {SaveRefusal} from '../save-refusal.js';
 import {replaceFile} from '../util/replace-file.js';
+import {findSaveRefusal} from './file-permissions.js';
+import type {FileRecords} from './file-records.js';
 
 /** The first number of every message in the Yjs WebSocket protocol, which `y-websocket` also uses. */
 enum MarkdownMessageType {
     Sync = 0,
     Awareness = 1,
+    /** Tells an editor why it can't save. Only the server sends it. */
+    Auth = 2,
 }
 
 /** A document someone has open. It lives only while at least one editor is connected. */
 type OpenMarkdown = {
+    /** The id of the file it was opened from. Another file can take its name meanwhile. */
+    fileId: string;
     doc: Doc;
     awareness: Awareness;
     /** Each connected editor's user, and the awareness client ids it controls. */
@@ -38,6 +51,8 @@ type OpenMarkdown = {
     /** Resolves once the file's text is in `doc`. */
     loaded: Promise<void>;
     hasUnsavedChanges: boolean;
+    /** The users whose edits are among the unsaved changes. */
+    unsavedEditors: Set<string>;
     saveTimer: NodeJS.Timeout | undefined;
     /** Every write waits for the one before it, so an older text can't land after a newer one. */
     lastSave: Promise<void>;
@@ -66,6 +81,21 @@ function buildAwarenessMessage(awareness: Awareness, clientIds: ReadonlyArray<nu
     });
 }
 
+function sendRefusal(socket: WebSocket, refusal: SaveRefusal) {
+    sendMessage(
+        socket,
+        buildMessage(MarkdownMessageType.Auth, (encoder) => {
+            writePermissionDenied(encoder, refusal);
+        }),
+    );
+}
+
+/** Tells the editor behind `socket` why it can't have its markdown file open, and disconnects it. */
+export function refuseMarkdownSocket(socket: WebSocket, refusal: SaveRefusal) {
+    sendRefusal(socket, refusal);
+    socket.close();
+}
+
 function broadcast(open: OpenMarkdown, message: Uint8Array) {
     open.sockets.forEach((_editor, socket) => {
         sendMessage(socket, message);
@@ -79,10 +109,15 @@ const messageHandlers: Record<
             decoder: ReturnType<typeof createDecoder>;
             open: OpenMarkdown;
             socket: WebSocket;
+            isReadOnly: boolean;
         }>,
     ) => void
 > = {
-    [MarkdownMessageType.Sync]({decoder, open, socket}) {
+    [MarkdownMessageType.Sync]({decoder, open, socket, isReadOnly}) {
+        /** The first step only asks for the document. Every other one holds edits to it. */
+        if (isReadOnly && peekVarUint(decoder) !== messageYjsSyncStep1) {
+            return;
+        }
         const reply = buildMessage(MarkdownMessageType.Sync, (encoder) => {
             readSyncMessage(decoder, encoder, open.doc, socket);
         });
@@ -94,6 +129,7 @@ const messageHandlers: Record<
     [MarkdownMessageType.Awareness]({decoder, open, socket}) {
         applyAwarenessUpdate(open.awareness, readVarUint8Array(decoder), socket);
     },
+    [MarkdownMessageType.Auth]() {},
 };
 
 /**
@@ -108,7 +144,8 @@ const messageHandlers: Record<
 export function createMarkdownSessions({
     documentsDir,
     dataDir,
-}: Readonly<{documentsDir: string; dataDir: string}>) {
+    fileRecords,
+}: Readonly<{documentsDir: string; dataDir: string; fileRecords: FileRecords}>) {
     const openDocuments = new Map<string, OpenMarkdown>();
     const historyDir = join(dataDir, DataEntry.MarkdownHistory);
 
@@ -133,21 +170,60 @@ export function createMarkdownSessions({
         );
     }
 
+    /** Closes `name` without saving it, and disconnects its editors because of `refusal`. */
+    function discard({
+        name,
+        open,
+        refusal,
+    }: Readonly<{name: string; open: OpenMarkdown; refusal: SaveRefusal}>) {
+        clearTimeout(open.saveTimer);
+        openDocuments.delete(name);
+        open.sockets.forEach((_editor, socket) => {
+            refuseMarkdownSocket(socket, refusal);
+        });
+        open.awareness.destroy();
+        open.doc.destroy();
+    }
+
     /**
      * Writes `name`'s unsaved edits, then closes it when no editor is left. A failed write keeps it
-     * open and tries again later, since the edits are nowhere else once its editors are gone.
+     * open and tries again later, since the edits are nowhere else once its editors are gone. Edits
+     * that may not be saved are discarded.
      */
     async function save(name: string, open: OpenMarkdown) {
         clearTimeout(open.saveTimer);
         open.saveTimer = undefined;
         open.lastSave = open.lastSave.then(async () => {
-            if (!open.hasUnsavedChanges) {
+            if (!open.hasUnsavedChanges || openDocuments.get(name) !== open) {
                 return;
             }
             open.hasUnsavedChanges = false;
+            const unsavedEditors = [...open.unsavedEditors];
+            open.unsavedEditors.clear();
             const text = open.doc.getText(markdownTextName).toJSON();
             const history = encodeStateAsUpdate(open.doc);
             try {
+                const refusal = await findSaveRefusal({
+                    path: name,
+                    fileId: open.fileId,
+                    editorNames: unsavedEditors.length
+                        ? [
+                              ...unsavedEditors,
+                              ...[...open.sockets.values()].map(({userName}) => userName),
+                          ]
+                        : undefined,
+                    dataDir,
+                    documentsDir,
+                    fileRecords,
+                });
+                if (refusal) {
+                    discard({
+                        name,
+                        open,
+                        refusal,
+                    });
+                    return;
+                }
                 await mkdir(historyDir, {
                     recursive: true,
                 });
@@ -166,6 +242,7 @@ export function createMarkdownSessions({
                 });
             } catch (error) {
                 open.hasUnsavedChanges = true;
+                unsavedEditors.forEach((userName) => open.unsavedEditors.add(userName));
                 scheduleSave(name, open);
                 log.error(error);
             }
@@ -179,17 +256,19 @@ export function createMarkdownSessions({
         }
     }
 
-    function createOpenMarkdown(name: string) {
+    function createOpenMarkdown({name, fileId}: Readonly<{name: string; fileId: string}>) {
         const doc = new Doc();
         const awareness = new Awareness(doc);
         /** Editors send their own presence, so the server has none. */
         awareness.setLocalState(null);
         const open: OpenMarkdown = {
+            fileId,
             doc,
             awareness,
             sockets: new Map(),
             loaded: Promise.resolve(),
             hasUnsavedChanges: false,
+            unsavedEditors: new Set(),
             saveTimer: undefined,
             lastSave: Promise.resolve(),
         };
@@ -204,7 +283,7 @@ export function createMarkdownSessions({
                 if (history) {
                     applyUpdate(doc, history);
                 }
-                doc.on('update', (update: Uint8Array) => {
+                doc.on('update', (update: Uint8Array, origin: WebSocket | undefined) => {
                     broadcast(
                         open,
                         buildMessage(MarkdownMessageType.Sync, (encoder) => {
@@ -212,6 +291,10 @@ export function createMarkdownSessions({
                         }),
                     );
                     open.hasUnsavedChanges = true;
+                    const editor = origin && open.sockets.get(origin);
+                    if (editor) {
+                        open.unsavedEditors.add(editor.userName);
+                    }
                     scheduleSave(name, open);
                 });
                 /** After the listener, so a first open saves the history even when nobody edits. */
@@ -253,7 +336,13 @@ export function createMarkdownSessions({
         open,
         socket,
         data,
-    }: Readonly<{open: OpenMarkdown; socket: WebSocket; data: RawData}>) {
+        isReadOnly,
+    }: Readonly<{
+        open: OpenMarkdown;
+        socket: WebSocket;
+        data: RawData;
+        isReadOnly: boolean;
+    }>) {
         await open.loaded;
         if (!Buffer.isBuffer(data)) {
             throw new TypeError('Expected a binary message.');
@@ -265,6 +354,7 @@ export function createMarkdownSessions({
                 decoder,
                 open,
                 socket,
+                isReadOnly,
             });
         }
     }
@@ -357,14 +447,42 @@ export function createMarkdownSessions({
             });
             return true;
         },
-        /** Joins `socket` to the open copy of the markdown file `name`, opening it first if needed. */
+        /**
+         * Joins `socket` to the open copy of the markdown file `name`, opening it first if needed.
+         * A read-only socket sees every change and has its own ignored.
+         */
         connect({
             name,
+            fileId,
             socket,
             userName,
-        }: Readonly<{name: string; socket: WebSocket; userName: string}>) {
-            const open = openDocuments.get(name) || createOpenMarkdown(name);
+            isReadOnly,
+        }: Readonly<{
+            name: string;
+            fileId: string;
+            socket: WebSocket;
+            userName: string;
+            isReadOnly: boolean;
+        }>) {
+            const alreadyOpen = openDocuments.get(name);
+            if (alreadyOpen && alreadyOpen.fileId !== fileId) {
+                discard({
+                    name,
+                    open: alreadyOpen,
+                    refusal: SaveRefusal.FileGone,
+                });
+            }
+            const open =
+                openDocuments.get(name) ||
+                createOpenMarkdown({
+                    name,
+                    fileId,
+                });
             openDocuments.set(name, open);
+            if (isReadOnly) {
+                /** Its page may have been opened while its user could still edit the file. */
+                sendRefusal(socket, SaveRefusal.NoPermission);
+            }
             open.sockets.set(socket, {
                 userName,
                 clientIds: new Set(),
@@ -375,6 +493,7 @@ export function createMarkdownSessions({
                     open,
                     socket,
                     data,
+                    isReadOnly,
                 }).catch((error: unknown) => {
                     log.error(error);
                     socket.close();
