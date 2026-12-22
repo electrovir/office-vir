@@ -2,6 +2,16 @@
 
 Run a shared office suite on your own Mac or Linux server. Edit Word documents, Excel spreadsheets, PowerPoint presentations, and Markdown files together in a browser. The server stores the files in a folder you control.
 
+![The office-vir dashboard, listing folders and files with who has each one open](screenshots/home.png)
+
+| Documents                                                                                                        | Spreadsheets                                                                         |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| ![A Word document that two people are editing, with the other person's cursor labeled](screenshots/document.png) | ![An Excel spreadsheet with a budget table and a chart](screenshots/spreadsheet.png) |
+
+| Presentations                                                                                          | Markdown                                                                                 |
+| ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| ![A PowerPoint presentation with slide thumbnails beside the open slide](screenshots/presentation.png) | ![A Markdown file with its rendered preview beside the editor](screenshots/markdown.png) |
+
 ## Get started
 
 Install Node.js 24.6 or newer on an Apple silicon Mac or a Linux machine with an x64 or ARM64 processor. Run these commands on the server, one at a time.
