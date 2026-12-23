@@ -52,7 +52,7 @@ import {
     viraTheme,
 } from 'vira';
 import {buildDocumentPath} from '../document-path.js';
-import {createdDocumentShape, type Library} from '../library-api.js';
+import {createdDocumentShape, type Library, type moveRequestShape} from '../library-api.js';
 import {AppRoute} from '../server/app-route.js';
 import {
     assertNoReservedCharacter,
@@ -237,7 +237,9 @@ const dialogs: Readonly<
                 params: Readonly<{
                     dialog: Dialog;
                     folder: string;
-                    moveEntry: (params: Readonly<{from: string; to: string}>) => Promise<void>;
+                    moveEntry: (
+                        params: Readonly<typeof moveRequestShape.runtimeType>,
+                    ) => Promise<void>;
                 }>,
             ) => Promise<void>;
         }
@@ -751,7 +753,7 @@ export const OfficeVirHome = defineElement<{
             });
         }
         /** Moves or renames a document, image, or folder, following the open folder if it moves too. */
-        async function moveEntry({from, to}: Readonly<{from: string; to: string}>) {
+        async function moveEntry({from, to}: Readonly<typeof moveRequestShape.runtimeType>) {
             await postJson(AppRoute.Move, {
                 from,
                 to,
