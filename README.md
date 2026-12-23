@@ -1,4 +1,4 @@
-# office-vir
+# <img src="landing/favicon.svg" width="32" alt="" /> office-vir
 
 Run a shared office suite on your own Mac or Linux server. Edit Word documents, Excel spreadsheets, PowerPoint presentations, and Markdown files together in a browser. The server stores the files in a folder you control.
 

@@ -1,9 +1,14 @@
 import {HttpStatus, type PartialWithUndefined} from '@augment-vir/common';
+import {readFile} from 'node:fs/promises';
 import type {ServerResponse} from 'node:http';
+import {faviconPath} from '../file-paths.js';
 
 export function escapeHtml(value: string) {
     return value.replaceAll(/[&<>"']/g, (character) => `&#${character.codePointAt(0)};`);
 }
+
+/** Inlined so that it also loads before sign-in. */
+const favicon = `data:image/svg+xml,${encodeURIComponent(await readFile(faviconPath, 'utf8'))}`;
 
 /** The look of the pages the server renders itself. */
 export const pageStyle = `<style>
@@ -45,6 +50,6 @@ export function sendHtml(
         'content-type': 'text/html; charset=utf-8',
     });
     response.end(
-        `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(title)}</title>${head || ''}</head><body>${body}</body></html>`,
+        `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="icon" type="image/svg+xml" href="${favicon}"><title>${escapeHtml(title)}</title>${head || ''}</head><body>${body}</body></html>`,
     );
 }

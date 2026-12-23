@@ -37,6 +37,8 @@ import {
     buildBrowserBundleName,
     buildLegalFilePath,
     documentTemplatesDir,
+    faviconFileName,
+    faviconPath,
     LegalFile,
     packageDir,
     releaseAssetsDir,
@@ -143,6 +145,7 @@ async function buildApp(dir: string) {
             );
         }),
     );
+    await cp(faviconPath, join(dir, faviconFileName));
     await writeFile(join(dir, 'THIRD-PARTY-LICENSES.txt'), await readThirdPartyLicenses());
     await cp(
         assertWrap.isDefined(

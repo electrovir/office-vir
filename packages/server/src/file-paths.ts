@@ -38,6 +38,14 @@ export function buildLegalFilePath(legalFile: LegalFile) {
     return join(globalThis.isOfficeVirRelease ? import.meta.dirname : packageDir, legalFile);
 }
 
+export const faviconFileName = 'favicon.svg';
+
+/** The landing page's icon, which a release keeps beside its bundled scripts. */
+export const faviconPath = join(
+    globalThis.isOfficeVirRelease ? import.meta.dirname : resolve(packageDir, '../../landing'),
+    faviconFileName,
+);
+
 export const generateFontsSourcePath = join(packageDir, 'src', 'generate-fonts.cpp');
 
 /** Built by `npm run fetch-vendor` into the x2t folder, beside the libraries it links. */
