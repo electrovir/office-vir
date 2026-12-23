@@ -36,7 +36,7 @@ import type {FileRecords} from './file-records.js';
 import {readRequestedPath} from './requested-paths.js';
 
 /** The first number of every message in the Yjs WebSocket protocol, which `y-websocket` also uses. */
-enum MarkdownMessageType {
+export enum MarkdownMessageType {
     Sync = 0,
     Awareness = 1,
     /** Tells an editor why it can't save. Only the server sends it. */
@@ -68,7 +68,7 @@ function sendMessage(socket: WebSocket, message: Uint8Array) {
     }
 }
 
-function buildMessage(
+export function buildMessage(
     type: MarkdownMessageType,
     write: (encoder: ReturnType<typeof createEncoder>) => void,
 ) {

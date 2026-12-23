@@ -282,8 +282,14 @@ const raisedBackground = String(
 const readOnlyExtensions = [
     EditorState.readOnly.of(true),
     EditorView.editable.of(false),
+    /** Text that can't be edited can't have focus without this, so no key would reach the editor. */
+    EditorView.contentAttributes.of({
+        tabindex: '0',
+    }),
 ];
 const editingLock = new Compartment();
+/** CodeMirror draws the selection behind the text, so an opaque line highlight would hide it. */
+const activeLineBackground = `color-mix(in srgb, ${foreground} 6%, transparent)`;
 const editor = new EditorView({
     parent: root,
     doc: text.toJSON(),
@@ -323,8 +329,13 @@ const editor = new EditorView({
                 ),
             },
             '.cm-activeLine, .cm-activeLineGutter': {
-                backgroundColor: raisedBackground,
+                backgroundColor: activeLineBackground,
             },
+            /** As specific as CodeMirror's own selection color, which only suits dark text. */
+            '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground':
+                {
+                    backgroundColor: 'color-mix(in srgb, #4575df 40%, transparent)',
+                },
         }),
         markdown(),
         yCollab(text, provider.awareness, {
@@ -332,6 +343,7 @@ const editor = new EditorView({
         }),
     ],
 });
+editor.focus();
 
 /**
  * Stops an editor that the server refuses to save. It disconnects, since its text can no longer

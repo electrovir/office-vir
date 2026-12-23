@@ -6,7 +6,11 @@ import {mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {parseUrl} from 'url-vir';
+import {writeUpdate} from 'y-protocols/sync.js';
+import {Doc, encodeStateAsUpdate} from 'yjs';
+import {markdownTextName} from '../markdown-socket-route.js';
 import {AppRoute} from '../server/app-route.js';
+import {buildMessage, MarkdownMessageType} from '../server/markdown-sessions.js';
 import {
     buildFileRoute,
     buildRouteUrl,
@@ -604,6 +608,78 @@ describe('document dashboard', () => {
                         ],
                         otherSiteRequests: [],
                     },
+                );
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+    it('selects all of a Markdown file from the keyboard, even one that is view only', async () => {
+        await withTestServer(async (testServer) => {
+            await writeFile(join(testServer.documentsDir, 'shared.md'), '');
+            const aliceHeaders = await logInAlice(testServer);
+            const bobHeaders = await logInBob({
+                testServer,
+                userRole: UserRole.Restricted,
+            });
+            const url = buildRouteUrl({
+                testServer,
+                route: await buildFileRoute({
+                    testServer,
+                    name: 'shared.md',
+                }),
+            });
+            const doc = new Doc();
+            doc.getText(markdownTextName).insert(0, 'first\n\nlast');
+            const textMessage = buildMessage(MarkdownMessageType.Sync, (encoder) => {
+                writeUpdate(encoder, encodeStateAsUpdate(doc));
+            });
+            const browser = await chromium.launch();
+            try {
+                const selections = await awaitedBlockingMap(
+                    [
+                        aliceHeaders,
+                        bobHeaders,
+                    ],
+                    async (extraHTTPHeaders) => {
+                        const page = await browser.newPage({
+                            extraHTTPHeaders,
+                        });
+                        await page.routeWebSocket('**/*', (socket) => {
+                            socket.send(Buffer.from(textMessage));
+                        });
+                        await page.goto(url);
+                        await page.locator('#editor .cm-content:focus').waitFor();
+                        await page
+                            .locator('.cm-line', {
+                                hasText: 'last',
+                            })
+                            .waitFor();
+                        await page.keyboard.press('ControlOrMeta+a');
+                        await page.locator('.cm-selectionBackground').first().waitFor();
+                        return {
+                            selected: await page.evaluate(() => {
+                                return globalThis.getSelection()?.toString();
+                            }),
+                            /** The selection is drawn behind the line, so it only shows through. */
+                            isLineTranslucent: await page
+                                .locator('.cm-activeLine')
+                                .evaluate((line) => {
+                                    return / \/ 0\.\d+\)$/.test(
+                                        globalThis.getComputedStyle(line).backgroundColor,
+                                    );
+                                }),
+                        };
+                    },
+                );
+                assert.deepEquals(
+                    selections,
+                    createArray(2, () => {
+                        return {
+                            selected: 'first\n\nlast',
+                            isLineTranslucent: true,
+                        };
+                    }),
                 );
             } finally {
                 await browser.close();
