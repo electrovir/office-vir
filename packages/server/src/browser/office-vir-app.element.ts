@@ -10,7 +10,11 @@ import {
 } from '../server/app-route.js';
 import {createAppRouter} from './app-router.js';
 import {OfficeVirHome} from './office-vir-home.element.js';
-import {OfficeVirSettings, settingsPages} from './office-vir-settings.element.js';
+import {
+    canOpenSettingsPage,
+    OfficeVirSettings,
+    settingsPages,
+} from './office-vir-settings.element.js';
 
 /** The app page that a click on `event`'s link should go to, if it is a link to one. */
 function findLinkedPage(event: Readonly<MouseEvent>) {
@@ -51,7 +55,8 @@ export const OfficeVirApp = defineElement<Readonly<AccessGrant[RouteAccess.Sessi
             router: createAppRouter({
                 isPageShown(page) {
                     return (
-                        !check.isKeyOf(page, settingsPages) || settingsPages[page].isShown(inputs)
+                        !check.isKeyOf(page, settingsPages) ||
+                        canOpenSettingsPage(page, inputs.userRole)
                     );
                 },
                 onRouteChange({page, folder}) {

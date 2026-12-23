@@ -1,9 +1,11 @@
 import {assert, check, waitUntil} from '@augment-vir/assert';
 import {describe, it} from '@augment-vir/test';
 import {chromium} from 'playwright';
+import {LauncherCommand} from '../launcher/launcher-ipc.js';
 import {AppRoute} from '../server/app-route.js';
 import {buildRouteUrl, logInAlice, logInBob, withTestServer} from '../server/test-server.mock.js';
 import {isUserPassword, listUsers} from '../server/users.js';
+import {UpdateStage} from '../updates-api.js';
 import {UserRole} from '../user-role.js';
 
 describe('settings page', () => {
@@ -75,6 +77,63 @@ describe('settings page', () => {
                         },
                     ]);
                 });
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+    it('checks for updates and follows what the launcher reports', async () => {
+        await withTestServer(async (testServer) => {
+            const headers = await logInAlice(testServer);
+            const browser = await chromium.launch();
+            try {
+                const page = await browser.newPage({
+                    extraHTTPHeaders: headers,
+                });
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.Settings,
+                    }),
+                );
+                await page
+                    .locator('[data-test-id=settings-tab]', {
+                        hasText: 'Settings',
+                    })
+                    .click();
+
+                testServer.updateClient.handleMessage({
+                    runningVersion: 'v1.0.0',
+                    stage: UpdateStage.UpToDate,
+                    latestVersion: 'v1.0.0',
+                    checkedAt: 0,
+                });
+                const status = page.locator('[data-test-id=update-status]');
+                await status
+                    .filter({
+                        hasText: 'No update found',
+                    })
+                    .waitFor();
+                await page.locator('[data-test-id=check-for-updates]').click();
+                await status
+                    .filter({
+                        hasText: 'Checking',
+                    })
+                    .waitFor();
+                assert.deepEquals(testServer.launcherCommands, [
+                    LauncherCommand.CheckForUpdates,
+                ]);
+
+                testServer.updateClient.handleMessage({
+                    runningVersion: 'v1.0.0',
+                    stage: UpdateStage.Downloading,
+                    latestVersion: 'v1.0.1',
+                });
+                await status
+                    .filter({
+                        hasText: 'Found v1.0.1',
+                    })
+                    .waitFor();
             } finally {
                 await browser.close();
             }

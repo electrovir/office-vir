@@ -12,7 +12,7 @@ npx office-vir
 
 The first run downloads the server and prepares font previews. The launcher runs in the background and opens the sign-in page. If the browser doesn't open, visit [http://localhost:8000](http://localhost:8000) on the server. With HTTPS configured, use [https://localhost:8000](https://localhost:8000) or the hostname on your certificate.
 
-Running the command again opens the running server. The launcher checks for updates and switches versions when no documents are open.
+Running the command again opens the running server. The launcher checks for updates and switches versions when no documents are open. To check right away, or to see what it is checking or downloading, an admin can click their initial in the top right, then choose **Settings**.
 
 ## Create accounts
 

@@ -11,7 +11,7 @@ export const userRoles: Readonly<
         {
             label: string;
             description: string;
-            /** May add and remove users, and change their roles and passwords. */
+            /** May add and remove users, change their roles and passwords, and check for updates. */
             canManageUsers: boolean;
             /** May change every file. Without it, a user may only change what they created. */
             canModifyEveryFile: boolean;
@@ -21,7 +21,7 @@ export const userRoles: Readonly<
     [UserRole.Admin]: {
         label: 'Admin',
         description:
-            'Can edit every file, add and remove users, and change their roles and passwords.',
+            'Can edit every file, add and remove users, change their roles and passwords, and check for updates.',
         canManageUsers: true,
         canModifyEveryFile: true,
     },

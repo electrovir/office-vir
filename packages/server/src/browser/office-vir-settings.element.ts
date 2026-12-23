@@ -4,20 +4,35 @@ import {LucideFolderIcon, tooltip, ViraIcon} from 'vira';
 import {
     type AccessGrant,
     AppRoute,
-    type RouteAccess,
+    RouteAccess,
+    settingsPageAccess,
     type SettingsPageRoute,
 } from '../server/app-route.js';
-import {userRoles} from '../user-role.js';
-import {officeStyles} from './office-styles.js';
+import {type UserRole, userRoles} from '../user-role.js';
+import {definitionListStyles, officeStyles} from './office-styles.js';
+import {OfficeVirUpdates} from './office-vir-updates.element.js';
 import {OfficeVirUsers} from './office-vir-users.element.js';
 
-/** Every settings page, by its path. The server refuses a page to a user it isn't shown to. */
+const pageAccessChecks: Readonly<
+    Record<(typeof settingsPageAccess)[SettingsPageRoute], (userRole: UserRole) => boolean>
+> = {
+    [RouteAccess.Session]() {
+        return true;
+    },
+    [RouteAccess.Admin](userRole) {
+        return userRoles[userRole].canManageUsers;
+    },
+};
+
+/** Whether the server lets a user with `userRole` open `page`. */
+export function canOpenSettingsPage(page: SettingsPageRoute, userRole: UserRole) {
+    return pageAccessChecks[settingsPageAccess[page]](userRole);
+}
+
+/** Every settings page, by its path. */
 export const settingsPages = {
     [AppRoute.Settings]: {
         label: 'Account',
-        isShown() {
-            return true;
-        },
         render({userName, userRole}) {
             return html`
                 <dl>
@@ -33,11 +48,16 @@ export const settingsPages = {
             `;
         },
     },
+    [AppRoute.SettingsGeneral]: {
+        label: 'Settings',
+        render() {
+            return html`
+                <${OfficeVirUpdates}></${OfficeVirUpdates}>
+            `;
+        },
+    },
     [AppRoute.SettingsUsers]: {
         label: 'Users',
-        isShown({userRole}) {
-            return userRoles[userRole].canManageUsers;
-        },
         render({userName}) {
             return html`
                 <${OfficeVirUsers.assign({
@@ -50,18 +70,18 @@ export const settingsPages = {
     SettingsPageRoute,
     {
         label: string;
-        isShown: (user: Readonly<AccessGrant[RouteAccess.Session]>) => boolean;
         render: (user: Readonly<AccessGrant[RouteAccess.Session]>) => HtmlInterpolation;
     }
 >;
 
-/** The user's own account, and for an admin, everyone else's. */
+/** The user's own account, and for an admin, the server's settings and everyone else's accounts. */
 export const OfficeVirSettings = defineElement<
     Readonly<AccessGrant[RouteAccess.Session] & {openPage: keyof typeof settingsPages}>
 >()({
     tagName: 'office-vir-settings',
     styles: css`
         ${officeStyles}
+        ${definitionListStyles}
 
         :host {
             display: block;
@@ -107,19 +127,11 @@ export const OfficeVirSettings = defineElement<
         }
 
         dl {
-            display: grid;
-            grid-template-columns: max-content 1fr;
-            gap: 16px 32px;
-            margin: 0 0 24px;
+            margin-bottom: 24px;
         }
 
-        dt,
         .description {
             opacity: 0.7;
-        }
-
-        dd {
-            margin: 0;
         }
     `,
     render({inputs}) {
@@ -141,12 +153,7 @@ export const OfficeVirSettings = defineElement<
             </header>
             <nav aria-label="Settings">
                 ${getObjectTypedEntries(settingsPages)
-                    .filter(
-                        ([
-                            ,
-                            page,
-                        ]) => page.isShown(inputs),
-                    )
+                    .filter(([route]) => canOpenSettingsPage(route, inputs.userRole))
                     .map(
                         ([
                             route,

@@ -32,6 +32,7 @@ import {ensureSecrets} from './secrets.js';
 import {serverDir, serverRequire} from './server-require.js';
 import {connectPgShim, Pool} from './shims/pg-shim.js';
 import {TaskQueueMemory} from './shims/task-queue-shim.js';
+import {createUpdateClient} from './update-client.js';
 import {backfillUserRoles} from './users.js';
 
 /** The parts of a `tracing:net.server.listen:asyncStart` message this server reads. */
@@ -89,8 +90,8 @@ function reportServerStart(port: number) {
  * one restarts, with PGlite in place of PostgreSQL and in-memory queues in place of RabbitMQ.
  * Documents in `dataDir/documents` are listed at `/documents`.
  *
- * When run by the launcher, it reports its {@link ServerStart} and answers the launcher's
- * {@link LauncherQuestion}s over IPC.
+ * When run by the launcher, it reports its {@link ServerStart}, answers the launcher's
+ * {@link LauncherQuestion}s, and follows and starts its update checks over IPC.
  */
 export async function startServer({dataDir, port, httpsCertPath}: Readonly<ServerOptions>) {
     /**
@@ -149,6 +150,7 @@ export async function startServer({dataDir, port, httpsCertPath}: Readonly<Serve
         await readFile(join(serverDir, 'schema', 'postgresql', 'createdb.sql'), 'utf8'),
     );
     connectPgShim(database);
+    const updateClient = createUpdateClient((command) => process.send?.(command));
     const routing = installRequestRouting({
         dataDir,
         documentsDir,
@@ -159,6 +161,7 @@ export async function startServer({dataDir, port, httpsCertPath}: Readonly<Serve
             dataDir,
         }),
         editingSessions: new PathMap(),
+        updateClient,
         internalOrigin,
         secureContext: httpsCertPath
             ? createSecureContext({
@@ -203,6 +206,7 @@ export async function startServer({dataDir, port, httpsCertPath}: Readonly<Serve
                 hasOpenDocuments: routing.hasOpenDocuments(),
             } satisfies typeof openDocumentsAnswerShape.runtimeType);
         }
+        updateClient.handleMessage(message);
     });
 
     reportServerStart(port);

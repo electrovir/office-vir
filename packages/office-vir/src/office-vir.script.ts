@@ -68,7 +68,13 @@ function buildStartErrorMessage(logPath: string) {
     return `office-vir didn't start. Its output is in ${logPath}`;
 }
 
-/** Waits for the launcher another `npx office-vir` started to serve on `port`. */
+/** The pid of the running launcher that holds `dataDir`, if there is one. */
+async function findRunningLauncher(dataDir: string) {
+    const pid = await readDataDirLockHolder(dataDir);
+    return pid != undefined && isProcessRunning(pid) ? pid : undefined;
+}
+
+/** Waits for a launcher that this command didn't start to serve on `port`. */
 async function waitForOtherLauncher({
     port,
     logPath,
@@ -88,7 +94,24 @@ async function waitForOtherLauncher({
         },
     });
     if (!isStarted) {
-        throw new Error(buildStartErrorMessage(logPath));
+        await waitForOtherLauncher({
+            port,
+            logPath,
+            dataDir,
+            /** A launcher also stops when a newer version's launcher takes the lock over from it. */
+            launcherPid: await waitUntil.isDefined(
+                () => findRunningLauncher(dataDir),
+                {
+                    interval: {
+                        milliseconds: 200,
+                    },
+                    timeout: {
+                        seconds: 5,
+                    },
+                },
+                buildStartErrorMessage(logPath),
+            ),
+        });
     }
 }
 
@@ -133,18 +156,18 @@ try {
     }).origin;
 
     const logPath = join(options.dataDir, launcherLogFileName);
-    const lockHolderPid = await readDataDirLockHolder(options.dataDir);
+    const launcherPid = await findRunningLauncher(options.dataDir);
 
     if (await isServingOfficeVir(options.port)) {
         log.info(`office-vir is already running at ${origin}`);
-    } else if (lockHolderPid != undefined && isProcessRunning(lockHolderPid)) {
+    } else if (launcherPid) {
         /** Starting another would only fail on the lock. */
         log.info('office-vir is already starting...');
         await waitForOtherLauncher({
             port: options.port,
             logPath,
             dataDir: options.dataDir,
-            launcherPid: lockHolderPid,
+            launcherPid,
         });
     } else {
         const version = await readOrInstallActiveVersion();
@@ -187,8 +210,8 @@ try {
                  * When another `npx office-vir` started its launcher in the same moment, this one's
                  * launcher exits after losing the lock to it.
                  */
-                const winnerPid = await readDataDirLockHolder(options.dataDir);
-                if (winnerPid == undefined || !isProcessRunning(winnerPid)) {
+                const winnerPid = await findRunningLauncher(options.dataDir);
+                if (winnerPid == undefined) {
                     throw new Error(buildStartErrorMessage(logPath));
                 }
                 log.info('office-vir is already running.');

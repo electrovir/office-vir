@@ -40,6 +40,7 @@ import {
     type TestServer,
     withTestServer,
 } from './test-server.mock.js';
+import {createUpdateClient} from './update-client.js';
 import {saveUser} from './users.js';
 
 async function fetchFile({
@@ -1307,6 +1308,7 @@ describe(installRequestRouting.name, () => {
                 editingSessions: new PathMap(),
                 markdownLinks: await createMarkdownLinkIndex(new PGlite()),
                 fileRecords: await createFileRecords(new PGlite()),
+                updateClient: createUpdateClient(() => {}),
                 secureContext: undefined,
             });
             await saveUser({

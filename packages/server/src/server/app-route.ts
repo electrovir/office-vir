@@ -6,6 +6,7 @@ import type {AuthClient} from './auth.js';
 import type {FileRecords} from './file-records.js';
 import type {MarkdownLinkIndex} from './markdown-link-index.js';
 import type {MarkdownSessions} from './markdown-sessions.js';
+import type {UpdateClient} from './update-client.js';
 
 /** The pages and files this process serves itself, beside Euro-Office's own routes. */
 export enum AppRoute {
@@ -31,22 +32,19 @@ export enum AppRoute {
     ImageInsert = '/documents/api/image-insert',
     EuroOfficeScript = '/documents/euro-office-editor.js',
     Settings = '/settings',
+    SettingsGeneral = '/settings/general',
     SettingsUsers = '/settings/users',
     Users = '/settings/api/users',
     AddUser = '/settings/api/add-user',
     SetUserRole = '/settings/api/set-user-role',
     SetUserPassword = '/settings/api/set-user-password',
     RemoveUser = '/settings/api/remove-user',
+    UpdateStatus = '/settings/api/update-status',
+    CheckForUpdates = '/settings/api/check-for-updates',
     About = '/about',
     License = '/about/license',
     Notice = '/about/notice',
 }
-
-/** The pages inside the settings page's tabs. */
-export type SettingsPageRoute = AppRoute.Settings | AppRoute.SettingsUsers;
-
-/** The pages that the app script renders, and moves between without reloading. */
-export type AppPageRoute = AppRoute.List | SettingsPageRoute;
 
 /** Who may reach a route. */
 export enum RouteAccess {
@@ -59,6 +57,18 @@ export enum RouteAccess {
     /** DocService itself, which has no session and signs its requests instead. */
     DocService = 'docService',
 }
+
+/** Who may open each page inside the settings page's tabs. */
+export const settingsPageAccess = {
+    [AppRoute.Settings]: RouteAccess.Session,
+    [AppRoute.SettingsGeneral]: RouteAccess.Admin,
+    [AppRoute.SettingsUsers]: RouteAccess.Admin,
+} as const satisfies Partial<Record<AppRoute, RouteAccess.Session | RouteAccess.Admin>>;
+
+export type SettingsPageRoute = keyof typeof settingsPageAccess;
+
+/** The pages that the app script renders, and moves between without reloading. */
+export type AppPageRoute = AppRoute.List | SettingsPageRoute;
 
 export type RouteContext = {
     request: IncomingMessage;
@@ -74,6 +84,7 @@ export type RouteContext = {
     markdownSessions: MarkdownSessions;
     markdownLinks: MarkdownLinkIndex;
     fileRecords: FileRecords;
+    updateClient: UpdateClient;
 };
 
 /** A Euro-Office editing session of one document. */

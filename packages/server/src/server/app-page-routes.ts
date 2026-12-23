@@ -7,6 +7,7 @@ import {
     RouteAccess,
     type RouteContext,
     type RouteDefinition,
+    settingsPageAccess,
 } from './app-route.js';
 import {appPageStyle, escapeHtml, sendHtml} from './html.js';
 
@@ -48,6 +49,16 @@ function defineAppPageRoute<const Access extends RouteAccess.Session | RouteAcce
 /** The pages of the browser app, each served at its own path so that it can be loaded directly. */
 export const appPageRoutes = {
     [AppRoute.List]: defineAppPageRoute(AppRoute.List, RouteAccess.Session),
-    [AppRoute.Settings]: defineAppPageRoute(AppRoute.Settings, RouteAccess.Session),
-    [AppRoute.SettingsUsers]: defineAppPageRoute(AppRoute.SettingsUsers, RouteAccess.Admin),
+    [AppRoute.Settings]: defineAppPageRoute(
+        AppRoute.Settings,
+        settingsPageAccess[AppRoute.Settings],
+    ),
+    [AppRoute.SettingsGeneral]: defineAppPageRoute(
+        AppRoute.SettingsGeneral,
+        settingsPageAccess[AppRoute.SettingsGeneral],
+    ),
+    [AppRoute.SettingsUsers]: defineAppPageRoute(
+        AppRoute.SettingsUsers,
+        settingsPageAccess[AppRoute.SettingsUsers],
+    ),
 } as const satisfies Record<AppPageRoute, RouteDefinition>;

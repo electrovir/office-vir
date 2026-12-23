@@ -1,6 +1,8 @@
 import {assert} from '@augment-vir/assert';
 import {HttpStatus} from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
+import {LauncherCommand} from '../launcher/launcher-ipc.js';
+import {UpdateStage} from '../updates-api.js';
 import {UserRole} from '../user-role.js';
 import {toPathKey} from '../util/path-key.js';
 import {AppRoute} from './app-route.js';
@@ -239,6 +241,67 @@ describe('settingsRoutes', () => {
             );
         });
     });
+    it('starts one update check at a time, and only with a launcher', async () => {
+        await withTestServer(async (testServer) => {
+            const headers = await logInAlice(testServer);
+            async function checkForUpdates() {
+                return await postJson({
+                    testServer,
+                    headers,
+                    route: AppRoute.CheckForUpdates,
+                    body: {},
+                });
+            }
+            async function fetchStatus(): Promise<unknown> {
+                return JSON.parse(
+                    (
+                        await fetchText({
+                            testServer,
+                            headers,
+                            route: AppRoute.UpdateStatus,
+                        })
+                    ).body,
+                );
+            }
+            const withoutLauncher = {
+                check: await checkForUpdates(),
+                answer: await fetchStatus(),
+            };
+            testServer.updateClient.handleMessage({
+                runningVersion: 'v1.0.0',
+                stage: UpdateStage.Failed,
+                errorMessage: 'offline',
+            });
+            testServer.updateClient.handleMessage('something else');
+
+            assert.deepEquals(
+                {
+                    withoutLauncher,
+                    check: await checkForUpdates(),
+                    checkAgain: await checkForUpdates(),
+                    answer: await fetchStatus(),
+                    commands: testServer.launcherCommands,
+                },
+                {
+                    withoutLauncher: {
+                        check: HttpStatus.Conflict,
+                        answer: {},
+                    },
+                    check: HttpStatus.NoContent,
+                    checkAgain: HttpStatus.NoContent,
+                    answer: {
+                        status: {
+                            runningVersion: 'v1.0.0',
+                            stage: UpdateStage.Checking,
+                        },
+                    },
+                    commands: [
+                        LauncherCommand.CheckForUpdates,
+                    ],
+                },
+            );
+        });
+    });
     it('gives nobody who is logged out the admin routes', async () => {
         await withTestServer(async (testServer) => {
             await logInAlice(testServer);
@@ -297,6 +360,14 @@ describe('settingsRoutes', () => {
             assert.deepEquals(
                 {
                     settings: await fetchStatus(AppRoute.Settings),
+                    generalPage: await fetchStatus(AppRoute.SettingsGeneral),
+                    updateStatus: await fetchStatus(AppRoute.UpdateStatus),
+                    checkForUpdates: await postJson({
+                        testServer,
+                        headers,
+                        route: AppRoute.CheckForUpdates,
+                        body: {},
+                    }),
                     usersPage: await fetchStatus(AppRoute.SettingsUsers),
                     users: await fetchStatus(AppRoute.Users),
                     addUser: await postJson({
@@ -338,6 +409,9 @@ describe('settingsRoutes', () => {
                 },
                 {
                     settings: HttpStatus.Ok,
+                    generalPage: HttpStatus.Forbidden,
+                    updateStatus: HttpStatus.Forbidden,
+                    checkForUpdates: HttpStatus.Forbidden,
                     usersPage: HttpStatus.Forbidden,
                     users: HttpStatus.Forbidden,
                     addUser: HttpStatus.Forbidden,

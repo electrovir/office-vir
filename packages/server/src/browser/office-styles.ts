@@ -198,8 +198,25 @@ export const errorStyles = css`
     .error {
         padding: 8px 16px;
         border-radius: 8px;
-        background-color: ${viraTheme.colors['vira-red-behind-bg-lowest-contrast'].background
-            .value};
-        color: ${viraTheme.colors['vira-red-behind-bg-lowest-contrast'].foreground.value};
+        background-color: ${viraTheme.colors['vira-red-on-self-small-body'].background.value};
+        color: ${viraTheme.colors['vira-red-on-self-small-body'].foreground.value};
+    }
+`;
+
+/** Lays out a `dl` as a column of labels beside a column of their values. */
+export const definitionListStyles = css`
+    dl {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 16px 32px;
+        margin: 0;
+    }
+
+    dt {
+        opacity: 0.7;
+    }
+
+    dd {
+        margin: 0;
     }
 `;

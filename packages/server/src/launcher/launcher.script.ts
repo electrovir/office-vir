@@ -2,7 +2,8 @@
  * Runs the active installed version's server on the public port, and keeps the installed versions
  * current: it installs each newer release in the background, then swaps it in once no document is
  * open. A version that fails to start is rejected and the version before it runs instead. Started
- * by `npx office-vir`, and runs until stopped.
+ * by `npx office-vir`, and runs until stopped or until it hands over to a newer version's
+ * launcher.
  */
 
 import {extractErrorMessage, log} from '@augment-vir/common';
@@ -20,6 +21,7 @@ import {
 import {getVersionDir} from 'update-vir';
 import {vendorDirEnvVar} from '../file-paths.js';
 import {lockDataDir} from '../server/data-dir-lock.js';
+import {waitToTakeOver} from './launcher-handover.js';
 import {rotateLauncherLog} from './launcher-log.js';
 import {createLauncher} from './launcher.js';
 
@@ -74,6 +76,18 @@ try {
                 },
             );
         },
+        forkLauncher(version) {
+            return fork(
+                getAppScriptPath({
+                    version,
+                    script: AppScript.Launcher,
+                }),
+                toServerArgs(options),
+            );
+        },
+        exit() {
+            process.exit(0);
+        },
     });
     async function stopLauncher() {
         await launcher.stop();
@@ -81,7 +95,13 @@ try {
     }
     process.once('SIGINT', stopLauncher);
     process.once('SIGTERM', stopLauncher);
-    await lockDataDir(options.dataDir);
+    /** Only an older version's launcher starts this one with an IPC channel. */
+    const isSuccessor = !!process.send;
+    if (!isSuccessor) {
+        await lockDataDir(options.dataDir);
+    } else if (!(await waitToTakeOver(options.dataDir))) {
+        process.exit(0);
+    }
     repeat({
         callback() {
             return rotateLauncherLog(options.dataDir);
@@ -90,7 +110,13 @@ try {
             minutes: 1,
         },
     });
-    await launcher.start();
+    /**
+     * A failed start ends a launcher that a user just ran. Nobody would notice a successor ending,
+     * so it leaves the start to the maintenance passes, which retry.
+     */
+    if (!isSuccessor) {
+        await launcher.start();
+    }
     repeat({
         callback() {
             return launcher.installLatestVersion();

@@ -1,4 +1,3 @@
-import {createFullDateInUserTimezone, formatPresets, toLocaleString} from 'date-vir';
 import {css, defineElement, html, nothing} from 'element-vir';
 import {buildDocumentPath} from '../document-path.js';
 import {type Library} from '../library-api.js';
@@ -6,12 +5,9 @@ import {AppRoute} from '../server/app-route.js';
 import {findImageContentType} from '../server/document-formats.js';
 import {formatByteSize} from '../util/format-byte-size.js';
 import {type Entry, getEntryType, renderEntryIcon} from './entry-icon.js';
+import {formatTime} from './format-time.js';
 import {buildRoute, findBaseName, findParentFolder, formatFolderLabel} from './library-client.js';
 import {panelStyles} from './office-styles.js';
-
-function formatTime(milliseconds: number) {
-    return toLocaleString(createFullDateInUserTimezone(milliseconds), formatPresets.DatetimeMed);
-}
 
 /** Everything known about one document or image, like Finder's preview pane. */
 export const OfficeVirFileDetails = defineElement<{

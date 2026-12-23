@@ -33,6 +33,7 @@ import {createFileRecords, type FileRecords} from './file-records.js';
 import {createMarkdownLinkIndex} from './markdown-link-index.js';
 import {installRequestRouting} from './request-router.js';
 import {ensureSecrets} from './secrets.js';
+import {createUpdateClient} from './update-client.js';
 import {addUser, saveUser} from './users.js';
 
 const loginForm = {
@@ -83,6 +84,7 @@ async function withRoutedServer(
             editingSessions: new PathMap(),
             markdownLinks: await createMarkdownLinkIndex(new PGlite()),
             fileRecords,
+            updateClient: createUpdateClient(() => {}),
             secureContext: undefined,
         });
         await saveUser({

@@ -4,6 +4,7 @@ import {buildUrl, UrlEncoding} from 'url-vir';
 import {libraryShape} from '../library-api.js';
 import {type postRequestShapes} from '../post-request-shapes.js';
 import {AppRoute} from '../server/app-route.js';
+import {updateStatusAnswerShape} from '../updates-api.js';
 import {usersListShape} from '../users-api.js';
 
 /** The path of `name` inside `folder`, where `''` is the documents folder itself. */
@@ -80,6 +81,13 @@ export async function fetchUsers() {
     return assertWrapValidShape(
         await (await sendRequest(buildRoute(AppRoute.Users), {})).json(),
         usersListShape,
+    );
+}
+
+export async function fetchUpdateStatus() {
+    return assertWrapValidShape(
+        await (await sendRequest(buildRoute(AppRoute.UpdateStatus), {})).json(),
+        updateStatusAnswerShape,
     );
 }
 

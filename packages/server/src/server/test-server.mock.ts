@@ -10,6 +10,7 @@ import {join} from 'node:path';
 import {buildUrl, UrlEncoding} from 'url-vir';
 import {buildDocumentPath} from '../document-path.js';
 import {DataEntry} from '../file-paths.js';
+import {type LauncherCommand} from '../launcher/launcher-ipc.js';
 import {type UserRole} from '../user-role.js';
 import {PathMap} from '../util/path-map.js';
 import {AppRoute, type EditingSession} from './app-route.js';
@@ -19,6 +20,7 @@ import {createMarkdownLinkIndex} from './markdown-link-index.js';
 import {createMarkdownSessions} from './markdown-sessions.js';
 import {routeRequest} from './request-router.js';
 import {DocServiceSecret, ensureSecrets} from './secrets.js';
+import {createUpdateClient} from './update-client.js';
 import {addUser, saveUser} from './users.js';
 
 /**
@@ -43,6 +45,8 @@ async function startTestServer() {
         dataDir,
         fileRecords,
     });
+    const launcherCommands: LauncherCommand[] = [];
+    const updateClient = createUpdateClient((command) => launcherCommands.push(command));
     const server = createServer();
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const origin = buildUrl('http://127.0.0.1', {
@@ -60,6 +64,7 @@ async function startTestServer() {
             markdownSessions,
             markdownLinks,
             fileRecords,
+            updateClient,
             forward() {
                 response.end(`forwarded ${request.url}`);
             },
@@ -77,6 +82,9 @@ async function startTestServer() {
         editingSessions,
         markdownSessions,
         fileRecords,
+        updateClient,
+        /** Everything the server sent to the launcher. */
+        launcherCommands,
         /** Signs `payload` the way DocService signs its requests to load and save documents. */
         async signDocServiceToken(payload: Readonly<Record<string, unknown>>) {
             return await new SignJWT({
