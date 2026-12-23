@@ -1,3 +1,4 @@
+// cspell:word fontrender
 import {assertWrap} from '@augment-vir/assert';
 import {extractErrorMessage, HttpMethod} from '@augment-vir/common';
 import {assertWrapValidShape, defineShape, enumShape} from 'object-shape-tester';
@@ -31,6 +32,21 @@ const documentName = root?.dataset.name;
 if (!documentName || !root.dataset.config) {
     throw new Error('The editor page is missing its document name or config.');
 }
+
+/**
+ * Euro-Office hints fonts by default, which distorts small bold text. It has no config option for
+ * that. Each of its editors reads the user's choice from one of these keys instead, where `1` is
+ * its "as OS X" setting, no hinting.
+ */
+[
+    'de-settings-fontrender',
+    'pe-settings-fontrender',
+    'sse-settings-fontrender',
+].forEach((key) => {
+    if (globalThis.localStorage.getItem(key) == undefined) {
+        globalThis.localStorage.setItem(key, '1');
+    }
+});
 
 const editor = new DocsAPI.DocEditor(root.id, {
     ...assertWrap.isObject(JSON.parse(root.dataset.config)),
