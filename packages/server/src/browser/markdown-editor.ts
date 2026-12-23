@@ -336,6 +336,10 @@ const editor = new EditorView({
                 {
                     backgroundColor: 'color-mix(in srgb, #4575df 40%, transparent)',
                 },
+            /** `basicSetup` marks every other copy of the selected text, which looks selected too. */
+            '.cm-selectionMatch': {
+                backgroundColor: 'transparent',
+            },
         }),
         markdown(),
         yCollab(text, provider.awareness, {
