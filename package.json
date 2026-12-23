@@ -21,6 +21,7 @@
         "packages/*"
     ],
     "scripts": {
+        "build:pages": "npm run docs && rm -rf dist-pages && cp -R landing dist-pages && cp -R screenshots dist-pages/screenshots && cp -R packages/office-vir/dist-docs dist-pages/docs",
         "compile": "virmator compile",
         "docs": "virmator docs",
         "format": "virmator format",

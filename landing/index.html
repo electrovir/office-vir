@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="color-scheme" content="light dark" />
+        <title>office-vir: a self-hosted office suite</title>
+        <meta
+            name="description"
+            content="Edit Word documents, Excel spreadsheets, PowerPoint presentations, and Markdown files together in a browser, from your own Mac or Linux server."
+        />
+        <meta property="og:type" content="website" />
+        <meta property="og:title" content="office-vir" />
+        <meta
+            property="og:description"
+            content="A shared office suite that runs on your own Mac or Linux server."
+        />
+        <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+        <link rel="stylesheet" type="text/css" href="index.css" />
+    </head>
+    <body>
+        <header>
+            <a class="brand" href="./">
+                <img src="favicon.svg" alt="" />
+                office-vir
+            </a>
+            <nav aria-label="Main navigation">
+                <a href="docs/">Docs</a>
+                <a href="https://github.com/electrovir/office-vir">GitHub</a>
+            </nav>
+        </header>
+        <main>
+            <section class="hero">
+                <div>
+                    <h1>Your office suite, on your own server.</h1>
+                    <p>
+                        Edit Word documents, Excel spreadsheets, PowerPoint presentations, and
+                        Markdown files together in a browser. The files stay in a folder you
+                        control.
+                    </p>
+                    <div class="actions">
+                        <a class="primary" href="#install">Get office-vir</a>
+                        <a href="docs/">Read the docs</a>
+                    </div>
+                </div>
+                <img
+                    src="screenshots/home.png"
+                    width="2560"
+                    height="960"
+                    alt="The office-vir dashboard, listing folders and files with who has each one open"
+                />
+            </section>
+            <section class="install" id="install">
+                <div>
+                    <h2>Run it yourself</h2>
+                    <p>
+                        You need Node.js 24.6 or newer on an Apple silicon Mac or a Linux machine
+                        with an x64 or ARM64 processor. The first command installs office-vir and
+                        starts it in the background. The second creates your account.
+                    </p>
+                    <p>
+                        Set up HTTPS before signing in from another device.
+                        <a
+                            href="https://github.com/electrovir/office-vir/blob/HEAD/packages/office-vir/README.md"
+                        >
+                            Read the server guide
+                        </a>
+                    </p>
+                </div>
+                <pre><code>npx office-vir
+npx --package=office-vir office-vir-add-user --name alice</code></pre>
+            </section>
+            <section class="editors">
+                <h2>Open the files you already have</h2>
+                <div class="editor-grid">
+                    <figure>
+                        <img
+                            src="screenshots/document.png"
+                            width="2560"
+                            height="1600"
+                            loading="lazy"
+                            alt="A Word document that two people are editing, with the other person's cursor labeled"
+                        />
+                        <figcaption>Documents</figcaption>
+                    </figure>
+                    <figure>
+                        <img
+                            src="screenshots/spreadsheet.png"
+                            width="2560"
+                            height="1600"
+                            loading="lazy"
+                            alt="An Excel spreadsheet with a budget table and a chart"
+                        />
+                        <figcaption>Spreadsheets</figcaption>
+                    </figure>
+                    <figure>
+                        <img
+                            src="screenshots/presentation.png"
+                            width="2560"
+                            height="1600"
+                            loading="lazy"
+                            alt="A PowerPoint presentation with slide thumbnails beside the open slide"
+                        />
+                        <figcaption>Presentations</figcaption>
+                    </figure>
+                    <figure>
+                        <img
+                            src="screenshots/markdown.png"
+                            width="2560"
+                            height="1600"
+                            loading="lazy"
+                            alt="A Markdown file with its rendered preview beside the editor"
+                        />
+                        <figcaption>Markdown</figcaption>
+                    </figure>
+                </div>
+            </section>
+        </main>
+        <footer>
+            <nav aria-label="Footer navigation">
+                <a href="docs/">Docs</a>
+                <a href="https://github.com/electrovir/office-vir">GitHub</a>
+                <a href="https://github.com/electrovir/office-vir/releases/latest">Release notes</a>
+                <a
+                    href="https://github.com/electrovir/office-vir/blob/HEAD/packages/server/NOTICE.md"
+                >
+                    Licenses
+                </a>
+            </nav>
+            <p>
+                office-vir includes Euro-Office, and is not affiliated with Euro-Office or
+                ONLYOFFICE.
+            </p>
+        </footer>
+    </body>
+</html>
