@@ -169,6 +169,14 @@ export const officeStyles = css`
     }
 `;
 
+/** The look of a card on the page's background, for use inside a rule. */
+export const panelStyles = css`
+    background-color: light-dark(white, #303030);
+    color-scheme: light dark;
+    border-radius: 8px;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 16%);
+`;
+
 /** Lays out what a `ViraModal` holds. */
 export const dialogStyles = css`
     .dialog-body {

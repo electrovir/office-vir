@@ -33,7 +33,7 @@ export const userRoles: Readonly<
     },
     [UserRole.Restricted]: {
         label: 'Restricted',
-        description: 'Can open every file, but only edit files created by this account.',
+        description: 'Can open every file, but only edit files this account owns.',
         canManageUsers: false,
         canModifyEveryFile: false,
     },

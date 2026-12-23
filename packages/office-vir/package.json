@@ -1,6 +1,6 @@
 {
     "name": "office-vir",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "Installs and starts office-vir, a self-hosted office suite for editing documents, spreadsheets, presentations, and markdown together in the browser.",
     "keywords": [
         "docx",
@@ -39,7 +39,7 @@
         "@augment-vir/assert": "^32.8.1",
         "@augment-vir/common": "^32.8.1",
         "@augment-vir/node": "^32.8.1",
-        "@office-vir/config": "^0.2.0",
+        "@office-vir/config": "^0.3.0",
         "cli-vir": "^1.1.3",
         "config-vir": "^2.0.0",
         "date-vir": "^9.4.1",

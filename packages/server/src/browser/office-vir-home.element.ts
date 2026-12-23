@@ -9,33 +9,29 @@ import {
 import {convertDuration, createFullDateInUserTimezone} from 'date-vir';
 import {
     css,
-    type CSSResult,
     defineElement,
+    defineElementEvent,
     html,
     type HtmlInterpolation,
     listen,
     nothing,
 } from 'element-vir';
+import {assertWrapValidShape} from 'object-shape-tester';
 import {
     LucideChevronDownIcon,
     LucideChevronRightIcon,
     LucideColumns3Icon,
     LucideDownloadIcon,
-    LucideFileTextIcon,
     LucideFolderIcon,
     LucideFolderInputIcon,
     LucideFolderPlusIcon,
     LucideHouseIcon,
-    LucideImageIcon,
     LucideLayoutGridIcon,
     LucideListIcon,
     LucideLogOutIcon,
-    LucideNotebookPenIcon,
     LucidePencilIcon,
     LucidePlusIcon,
-    LucidePresentationIcon,
     LucideSearchIcon,
-    LucideSheetIcon,
     LucideTrashIcon,
     LucideUploadIcon,
     LucideUsersIcon,
@@ -54,75 +50,32 @@ import {
     ViraModal,
     ViraRelativeTime,
     viraTheme,
-    ViraThemeClient,
 } from 'vira';
-import {type libraryShape} from '../library-api.js';
+import {buildDocumentPath} from '../document-path.js';
+import {createdDocumentShape, type Library} from '../library-api.js';
 import {AppRoute} from '../server/app-route.js';
 import {
     assertNoReservedCharacter,
     DocumentExtension,
-    findFileExtension,
-    findImageContentType,
     hasReservedCharacter,
     ImageExtension,
     isStoredFile,
 } from '../server/document-formats.js';
 import {listParentFolders} from '../util/list-parent-folders.js';
 import {findPathSpelling, isPathWithin} from '../util/path-key.js';
-import {createFolderRouter} from './folder-router.js';
+import {documentTypes, type Entry, renderEntryIcon} from './entry-icon.js';
 import {
     buildRoute,
     fetchLibrary,
     findBaseName,
     findParentFolder,
+    formatFolderLabel,
     joinPath,
     postJson,
     uploadFile,
 } from './library-client.js';
-import {dialogStyles, errorStyles, officeStyles} from './office-styles.js';
-
-type Library = typeof libraryShape.runtimeType;
-
-/** How each kind of document looks in the list and in the create buttons. */
-const documentTypes: Readonly<
-    Record<
-        DocumentExtension,
-        {
-            label: string;
-            icon: ViraIconSvg;
-            iconStyle: CSSResult;
-        }
-    >
-> = {
-    [DocumentExtension.Docx]: {
-        label: 'Document',
-        icon: LucideFileTextIcon,
-        iconStyle: css`
-            color: light-dark(#165bc4, #92baff);
-        `,
-    },
-    [DocumentExtension.Xlsx]: {
-        label: 'Spreadsheet',
-        icon: LucideSheetIcon,
-        iconStyle: css`
-            color: light-dark(#197348, #76d8a2);
-        `,
-    },
-    [DocumentExtension.Pptx]: {
-        label: 'Presentation',
-        icon: LucidePresentationIcon,
-        iconStyle: css`
-            color: light-dark(#b34329, #ff9e86);
-        `,
-    },
-    [DocumentExtension.Markdown]: {
-        label: 'Markdown',
-        icon: LucideNotebookPenIcon,
-        iconStyle: css`
-            color: light-dark(#7048a2, #c7a3ff);
-        `,
-    },
-};
+import {dialogStyles, errorStyles, officeStyles, panelStyles} from './office-styles.js';
+import {OfficeVirFileDetails} from './office-vir-file-details.element.js';
 
 /** The extensions of every file the documents folder takes. */
 const storedExtensions = [
@@ -160,32 +113,6 @@ function readViewType() {
     return check.isEnumValue(stored, ViewType) ? stored : ViewType.List;
 }
 
-/** A folder, or a document or image when `storedFile` is set. */
-type Entry = {
-    path: string;
-    storedFile: Library['documents'][number] | undefined;
-};
-
-function renderEntryIcon({path, storedFile}: Readonly<Entry>) {
-    const extension = findFileExtension(path);
-    const type =
-        storedFile && check.isEnumValue(extension, DocumentExtension)
-            ? documentTypes[extension]
-            : undefined;
-    return html`
-        <${ViraIcon.assign({
-            icon: type?.icon || (storedFile ? LucideImageIcon : LucideFolderIcon),
-            fitContainer: true,
-        })}
-            class="entry-icon"
-            style=${type?.iconStyle ||
-            css`
-                color: light-dark(#aa6c0b, #f6c064);
-            `}
-        ></${ViraIcon}>
-    `;
-}
-
 enum DialogType {
     CreateDocument = 'create-document',
     CreateFolder = 'create-folder',
@@ -193,6 +120,11 @@ enum DialogType {
     Move = 'move',
     Trash = 'trash',
 }
+
+type Selection = {
+    fileId: string;
+    folder: string;
+};
 
 type Dialog = {
     type: DialogType;
@@ -212,14 +144,12 @@ function findRenameSuffix({path, isFolder}: Readonly<Dialog>) {
     return isFolder ? '' : extractExtension(assertWrap.isDefined(path)).extension;
 }
 
-/** Opens a document in its editor, or shows an image, which has no editor. */
-function openDocument(name: string) {
-    globalThis.location.href = buildRoute(
-        findImageContentType(name) ? AppRoute.Image : AppRoute.Edit,
-        {
-            name,
-        },
-    );
+/** Opens a document or image in a new tab, or in this one when the browser blocks the new one. */
+function openFile(fileId: string) {
+    const path = buildDocumentPath(fileId);
+    if (!globalThis.open(path, '_blank')) {
+        globalThis.location.assign(path);
+    }
 }
 
 /**
@@ -300,10 +230,10 @@ const dialogs: Readonly<
                     ? dialog.value
                     : `${dialog.value}${extension}`,
             });
-            await postJson(AppRoute.CreateDocument, {
+            const response = await postJson(AppRoute.CreateDocument, {
                 name,
             });
-            openDocument(name);
+            openFile(assertWrapValidShape(await response.json(), createdDocumentShape).id);
         },
     },
     [DialogType.CreateFolder]: {
@@ -379,8 +309,14 @@ const dialogs: Readonly<
 /** The documents home page: browse, search, create, upload, and organize the documents folder. */
 export const OfficeVirHome = defineElement<{
     userName: string;
+    /** The open folder as the address spells it, where `''` is the documents folder itself. */
+    folder: string;
 }>()({
     tagName: 'office-vir-home',
+    events: {
+        /** The folder the user wants to open. */
+        folderChange: defineElementEvent<string>(),
+    },
     styles: css`
         ${officeStyles}
 
@@ -472,15 +408,48 @@ export const OfficeVirHome = defineElement<{
             gap: 8px;
         }
 
+        .browser {
+            display: flex;
+            align-items: stretch;
+            flex-grow: 1;
+            gap: 10px;
+            margin: 10px 10px 0;
+        }
+
+        ${OfficeVirFileDetails} {
+            position: sticky;
+            top: 10px;
+            flex-shrink: 0;
+            align-self: flex-start;
+            box-sizing: border-box;
+            width: 280px;
+            max-height: calc(100vh - 20px);
+        }
+
+        @media (max-width: 720px) {
+            .browser {
+                flex-direction: column;
+            }
+
+            ${OfficeVirFileDetails} {
+                top: auto;
+                bottom: 0;
+                align-self: stretch;
+                width: auto;
+                /**
+                 * Fixed, since a pane that grows to fit the file that a first click selects can
+                 * cover its row before the second click of a double click.
+                 */
+                height: 40vh;
+            }
+        }
+
         .list {
             display: flex;
             flex-direction: column;
             flex-grow: 1;
-            margin: 10px 10px 0;
-            background-color: light-dark(white, #303030);
-            color-scheme: light dark;
-            border-radius: 8px;
-            box-shadow: 0 1px 3px rgb(0 0 0 / 16%);
+            min-width: 0;
+            ${panelStyles}
             overflow: hidden;
 
             &.dragging {
@@ -631,7 +600,11 @@ export const OfficeVirHome = defineElement<{
             &:focus-within {
                 background-color: var(--button-hover);
             }
+        }
 
+        .row,
+        .tile,
+        .column-item {
             &.selected {
                 background-color: ${viraTheme.colors['vira-blue-behind-bg-decoration'].background
                     .value};
@@ -654,14 +627,12 @@ export const OfficeVirHome = defineElement<{
     state() {
         return {
             library: undefined satisfies Library | undefined as Library | undefined,
-            folder: '',
-            folderRouter: undefined satisfies ReturnType<typeof createFolderRouter> | undefined as
-                | ReturnType<typeof createFolderRouter>
-                | undefined,
             view: readViewType(),
             /** The folders the list view shows the contents of below their own row. */
             expandedFolders: [] satisfies ReadonlyArray<string> as ReadonlyArray<string>,
             search: '',
+            /** The file whose details show, for as long as the folder it was picked in is open. */
+            selection: undefined satisfies Selection | undefined as Selection | undefined,
             error: '',
             dialog: undefined satisfies Dialog | undefined as Dialog | undefined,
             isDragging: false,
@@ -699,21 +670,9 @@ export const OfficeVirHome = defineElement<{
                 },
             ).milliseconds,
         );
-        const folderRouter = createFolderRouter({
-            onFolderChange(folder) {
-                updateState({
-                    folder,
-                });
-            },
-        });
-        /** Follows the system's light or dark setting. */
-        const themeClient = new ViraThemeClient();
         updateState({
-            folderRouter,
             removeListeners() {
-                themeClient.destroy();
                 globalThis.clearInterval(intervalId);
-                folderRouter.destroy();
             },
         });
         void refresh();
@@ -721,7 +680,7 @@ export const OfficeVirHome = defineElement<{
     cleanup({state}) {
         state.removeListeners?.();
     },
-    render({state, updateState, inputs, host}) {
+    render({state, updateState, inputs, host, dispatch, events}) {
         /** Runs `action`, then reloads the list, showing any error. */
         async function runAction(action: () => Promise<void>) {
             updateState({
@@ -744,9 +703,14 @@ export const OfficeVirHome = defineElement<{
             }
         }
         function goToFolder(folder: string) {
-            state.folderRouter?.goToFolder(folder);
+            dispatch(
+                new events.folderChange({
+                    detail: folder,
+                }),
+            );
             updateState({
                 search: '',
+                selection: undefined,
             });
         }
         function openDialog(dialog: Dialog) {
@@ -811,7 +775,7 @@ export const OfficeVirHome = defineElement<{
             });
         }
 
-        const requestedFolder = state.folder.split('/').filter(Boolean).join('/');
+        const requestedFolder = inputs.folder.split('/').filter(Boolean).join('/');
         /** The address may spell the folder in any letter case. */
         const openFolder =
             findPathSpelling({
@@ -825,6 +789,11 @@ export const OfficeVirHome = defineElement<{
                   search: state.search,
               })
             : undefined;
+
+        const selectedFile =
+            state.selection?.folder === openFolder
+                ? state.library?.documents.find(({id}) => id === state.selection?.fileId)
+                : undefined;
 
         const readOnlyPaths = new Set(state.library?.readOnlyPaths);
 
@@ -840,8 +809,8 @@ export const OfficeVirHome = defineElement<{
             const readOnlyTooltip = isReadOnly
                 ? tooltip(
                       storedFile
-                          ? 'You can only change files that you created.'
-                          : 'You can only change folders that you created and that hold only your files.',
+                          ? 'You can only change files that you own.'
+                          : 'You can only change folders that you own and that hold only your files.',
                   )
                 : nothing;
             return html`
@@ -927,12 +896,49 @@ export const OfficeVirHome = defineElement<{
             `;
         }
 
-        function openEntry({path, storedFile}: Readonly<Entry>) {
-            if (storedFile) {
-                openDocument(path);
+        /**
+         * Browsers count clicks by where they land, so the second click of a double click can land
+         * on an entry that just took the first one's place. Only a first click counts.
+         */
+        function isFirstClick({detail}: Readonly<MouseEvent>) {
+            return detail <= 1;
+        }
+
+        /** Enter and Space fire a click that has no click count. */
+        function isKeyPress({detail}: Readonly<MouseEvent>) {
+            return !detail;
+        }
+
+        function selectFile({storedFile}: Readonly<Entry>) {
+            updateState({
+                selection: storedFile && {
+                    fileId: storedFile.id,
+                    folder: openFolder,
+                },
+            });
+        }
+
+        /** Keys have no double click, so pressing one on the selected file opens it. */
+        function selectFileOrOpenFolder(event: Readonly<MouseEvent>, entry: Readonly<Entry>) {
+            if (!isFirstClick(event)) {
+                return;
+            } else if (isKeyPress(event) && isSelected(entry)) {
+                openSelectedFile(entry);
+            } else if (entry.storedFile) {
+                selectFile(entry);
             } else {
-                goToFolder(path);
+                goToFolder(entry.path);
             }
+        }
+
+        function openSelectedFile(entry: Readonly<Entry>) {
+            if (selectedFile && isSelected(entry)) {
+                openFile(selectedFile.id);
+            }
+        }
+
+        function isSelected({storedFile}: Readonly<Entry>) {
+            return !!storedFile && storedFile.id === selectedFile?.id;
         }
 
         function renderEntryName({path}: Readonly<Entry>) {
@@ -971,14 +977,21 @@ export const OfficeVirHome = defineElement<{
                                   entry,
                                   content: html`
                                       <div
-                                          class="column-item ${entry.path === selected
+                                          class="column-item ${entry.path === selected ||
+                                          isSelected(entry)
                                               ? 'selected'
                                               : ''}"
                                           data-test-id=${findEntryTestId(entry)}
                                       >
                                           <button
                                               class="row-name"
-                                              ${listen('click', () => openEntry(entry))}
+                                              aria-pressed=${entry.storedFile
+                                                  ? isSelected(entry)
+                                                  : nothing}
+                                              ${listen('click', (event) => {
+                                                  return selectFileOrOpenFolder(event, entry);
+                                              })}
+                                              ${listen('dblclick', () => openSelectedFile(entry))}
                                           >
                                               ${renderEntryIcon(entry)}
                                               <span>${renderEntryName(entry)}</span>
@@ -1019,7 +1032,7 @@ export const OfficeVirHome = defineElement<{
                         entry,
                         content: html`
                             <div
-                                class="row"
+                                class="row ${isSelected(entry) ? 'selected' : ''}"
                                 data-test-id=${findEntryTestId(entry)}
                                 style=${css`
                                     padding-left: ${depth * 20 + 8}px;
@@ -1056,13 +1069,18 @@ export const OfficeVirHome = defineElement<{
                                       `}
                                 <button
                                     class="row-name"
-                                    ${listen('click', () => {
-                                        if (entry.storedFile) {
-                                            openDocument(entry.path);
+                                    aria-pressed=${entry.storedFile ? isSelected(entry) : nothing}
+                                    ${listen('click', (event) => {
+                                        if (isKeyPress(event)) {
+                                            selectFileOrOpenFolder(event, entry);
+                                        } else if (isFirstClick(event)) {
+                                            selectFile(entry);
                                         }
                                     })}
                                     ${listen('dblclick', () => {
-                                        if (!entry.storedFile) {
+                                        if (entry.storedFile) {
+                                            openSelectedFile(entry);
+                                        } else {
                                             goToFolder(entry.path);
                                         }
                                     })}
@@ -1110,10 +1128,19 @@ export const OfficeVirHome = defineElement<{
                             return renderWithContextMenu({
                                 entry,
                                 content: html`
-                                    <div class="tile" data-test-id=${findEntryTestId(entry)}>
+                                    <div
+                                        class="tile ${isSelected(entry) ? 'selected' : ''}"
+                                        data-test-id=${findEntryTestId(entry)}
+                                    >
                                         <button
                                             class="tile-open"
-                                            ${listen('click', () => openEntry(entry))}
+                                            aria-pressed=${entry.storedFile
+                                                ? isSelected(entry)
+                                                : nothing}
+                                            ${listen('click', (event) => {
+                                                return selectFileOrOpenFolder(event, entry);
+                                            })}
+                                            ${listen('dblclick', () => openSelectedFile(entry))}
                                         >
                                             ${renderEntryIcon(entry)}
                                             <span class="tile-name">${renderEntryName(entry)}</span>
@@ -1187,10 +1214,7 @@ export const OfficeVirHome = defineElement<{
 
         function renderDialog(dialog: Readonly<Dialog>) {
             const folderOptions = [
-                {
-                    value: '',
-                    label: 'Documents',
-                },
+                '',
                 ...(state.library?.folders || [])
                     .filter((folder) => {
                         return (
@@ -1203,14 +1227,13 @@ export const OfficeVirHome = defineElement<{
                             ) && !hasReservedCharacter(folder)
                         );
                     })
-                    .toSorted()
-                    .map((folder) => {
-                        return {
-                            value: folder,
-                            label: `Documents/${folder}`,
-                        };
-                    }),
-            ];
+                    .toSorted(),
+            ].map((folder) => {
+                return {
+                    value: folder,
+                    label: formatFolderLabel(folder),
+                };
+            });
             const field: Record<DialogType, () => HtmlInterpolation> = {
                 [DialogType.CreateDocument]: renderNameInput,
                 [DialogType.CreateFolder]: renderNameInput,
@@ -1501,7 +1524,7 @@ export const OfficeVirHome = defineElement<{
                   `
                 : nothing}
             <div
-                class="list ${state.isDragging ? 'dragging' : ''}"
+                class="browser"
                 ${listen('dragover', (event) => {
                     event.preventDefault();
                     if (!state.isDragging) {
@@ -1523,7 +1546,10 @@ export const OfficeVirHome = defineElement<{
                     await upload([...(event.dataTransfer?.files || [])]);
                 })}
             >
-                ${renderList()}
+                <div class="list ${state.isDragging ? 'dragging' : ''}">${renderList()}</div>
+                <${OfficeVirFileDetails.assign({
+                    file: selectedFile,
+                })}></${OfficeVirFileDetails}>
             </div>
             ${state.dialog ? renderDialog(state.dialog) : nothing}
         `;

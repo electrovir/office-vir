@@ -1,10 +1,9 @@
 // cspell:word nosniff
-import {check} from '@augment-vir/assert';
+import {assertWrap, check} from '@augment-vir/assert';
 import {
     convertByteSize,
     createUuidV4,
     HttpStatus,
-    PromiseQueue,
     removeDuplicates,
     type SelectFrom,
     wrapInTry,
@@ -17,7 +16,7 @@ import {buffer} from 'node:stream/consumers';
 import {pipeline} from 'node:stream/promises';
 import {limitByteSize} from 'update-vir';
 import {DataEntry, newFileTemplateDir} from '../file-paths.js';
-import {type libraryShape} from '../library-api.js';
+import {type createdDocumentShape, type libraryShape} from '../library-api.js';
 import {postRequestShapes} from '../post-request-shapes.js';
 import {isPathWithin, toPathKey} from '../util/path-key.js';
 import {
@@ -39,9 +38,9 @@ import {
     maxImageSize,
 } from './document-formats.js';
 import {assertCanModifyPath, findReadOnlyPaths} from './file-permissions.js';
-import {appPageStyle, escapeHtml, sendHtml} from './html.js';
 import {imageSniffSize, sniffImageContentType} from './image-content.js';
 import {rewriteMovedLinks} from './markdown-link-index.js';
+import {namingQueue} from './naming-queue.js';
 import {readDocument, readRequestedPath, readStoredFileName} from './requested-paths.js';
 import {
     assertFile,
@@ -51,9 +50,9 @@ import {
     wrapFileErrors,
 } from './route-helpers.js';
 import {listSafeEntries} from './safe-entries.js';
+import {getFirstAdminName, getOwnerName} from './users.js';
 
 type LibraryRoute =
-    | AppRoute.List
     | AppRoute.Library
     | AppRoute.CreateDocument
     | AppRoute.CreateFolder
@@ -180,58 +179,91 @@ async function listMarkdownDocuments({
 }
 
 /**
- * Everything that adds, moves, or trashes a file or folder runs here, one at a time, so its record
- * always matches it. A disk that is case sensitive would otherwise let two requests take one name
- * in two letter cases, and the second would become the creator of the first one's file. Never wait
- * for a request's body in here, since a slow one would hold up everyone else.
- */
-const namingQueue = new PromiseQueue();
-
-/**
- * Stores a new document, image, or folder and records `userName` as its creator, refusing a name
- * that nothing new may have. `write` resolves the name, stores the entry, and gives the path it is
- * stored at. It runs in {@link namingQueue}.
+ * Stores a new document, image, or folder and makes `userName` its owner, refusing a name that
+ * nothing new may have. `write` resolves the name, stores the entry, and gives the path it is
+ * stored at. It runs in {@link namingQueue}. Gives the id of the new entry.
  */
 async function createEntry({
     rawPath,
     userName,
+    dataDir,
     fileRecords,
     write,
 }: Readonly<
-    SelectFrom<RouteContext, {fileRecords: true}> &
+    SelectFrom<RouteContext, {dataDir: true; fileRecords: true}> &
         SelectFrom<AccessGrant[RouteAccess.Session], {userName: true}> & {
             rawPath: string;
             write: () => Promise<string>;
         }
 >) {
     assertNoReservedCharacter(rawPath);
-    await namingQueue.add(async () => {
-        await fileRecords.record({
+    return await namingQueue.add(async () => {
+        return await fileRecords.record({
             path: await write(),
-            userName,
+            userName: await getOwnerName({
+                dataDir,
+                userName,
+            }),
         });
     });
 }
 
-/** The home page and the routes it uses to browse and change the documents folder. */
+/**
+ * Every entry of the documents folder that a request can reach or not, and each reachable document
+ * and image with its record. Runs in {@link namingQueue}, since a record added for a file that is
+ * moving at the same time would take the path its own record is moving to.
+ */
+async function listLibrary({
+    dataDir,
+    documentsDir,
+    fileRecords,
+}: Readonly<SelectFrom<RouteContext, {dataDir: true; documentsDir: true; fileRecords: true}>>) {
+    return await namingQueue.add(async () => {
+        const entries = await listSafeEntries(documentsDir);
+        const files = (
+            await Promise.all(
+                entries
+                    .filter(({entry, path, isShadowed}) => {
+                        return !isShadowed && entry.isFile() && isStoredFile(path);
+                    })
+                    .map(async ({path}) => {
+                        /** A document deleted since it was listed is left out. */
+                        const stats = await stat(join(documentsDir, path)).catch(() => undefined);
+                        return (
+                            stats && {
+                                path,
+                                stats,
+                                /** Some file systems have no birth time and give 0. */
+                                createdAt: stats.birthtimeMs ? stats.birthtime : stats.mtime,
+                            }
+                        );
+                    }),
+            )
+        ).filter(check.isTruthy);
+        const records = await fileRecords.ensureRecords({
+            files,
+            defaultOwnerName: await getFirstAdminName(dataDir),
+        });
+        return {
+            entries,
+            files: files.map(({path, stats}, index) => {
+                return {
+                    path,
+                    stats,
+                    record: assertWrap.isDefined(records[index]),
+                };
+            }),
+        };
+    });
+}
+
+/** The routes the home page uses to browse and change the documents folder. */
 export const libraryRoutes = {
-    [AppRoute.List]: {
-        access: RouteAccess.Session,
-        handle({response, userName}) {
-            sendHtml(response, {
-                title: 'office-vir',
-                head: [
-                    appPageStyle,
-                    `<script type="module" src="${AppRoute.HomeScript}"></script>`,
-                ].join(''),
-                body: `<div id="home" data-user="${escapeHtml(userName)}"></div>`,
-            });
-        },
-    },
     [AppRoute.Library]: {
         access: RouteAccess.Session,
         async handle({
             response,
+            dataDir,
             documentsDir,
             editingSessions,
             markdownSessions,
@@ -239,38 +271,35 @@ export const libraryRoutes = {
             userRole,
             fileRecords,
         }) {
-            const entries = await listSafeEntries(documentsDir);
-            const reachableEntries = entries.filter(({isShadowed}) => !isShadowed);
+            const {entries, files} = await listLibrary({
+                dataDir,
+                documentsDir,
+                fileRecords,
+            });
             const openDocuments = listOpenDocuments({
                 editingSessions,
                 markdownSessions,
             });
-            const documents = await Promise.all(
-                reachableEntries
-                    .filter(({entry, path}) => {
-                        return entry.isFile() && isStoredFile(path);
-                    })
-                    .map(async ({path}) => {
-                        /** A document deleted since it was listed is left out. */
-                        const stats = await stat(join(documentsDir, path)).catch(() => undefined);
-                        return (
-                            stats && {
-                                name: path,
-                                modifiedAt: stats.mtimeMs,
-                                userNames: removeDuplicates(
-                                    openDocuments.find(({name}) => {
-                                        return toPathKey(name) === toPathKey(path);
-                                    })?.userNames || [],
-                                ),
-                            }
-                        );
-                    }),
-            );
             sendJson(response, {
-                folders: reachableEntries
-                    .filter(({entry}) => entry.isDirectory())
+                folders: entries
+                    .filter(({entry, isShadowed}) => !isShadowed && entry.isDirectory())
                     .map(({path}) => path),
-                documents: documents.filter(check.isTruthy),
+                documents: files.map(({path, stats, record}) => {
+                    return {
+                        ...record,
+                        createdAt: record.createdAt.getTime(),
+                        name: path,
+                        size: {
+                            bytes: stats.size,
+                        },
+                        modifiedAt: stats.mtimeMs,
+                        userNames: removeDuplicates(
+                            openDocuments.find(({name}) => {
+                                return toPathKey(name) === toPathKey(path);
+                            })?.userNames || [],
+                        ),
+                    };
+                }),
                 readOnlyPaths: [
                     ...(await findReadOnlyPaths({
                         paths: entries.map(({path}) => path),
@@ -284,14 +313,15 @@ export const libraryRoutes = {
     },
     [AppRoute.CreateDocument]: {
         access: RouteAccess.Session,
-        async handle({request, response, documentsDir, userName, fileRecords}) {
+        async handle({request, response, dataDir, documentsDir, userName, fileRecords}) {
             const body = await readJsonRequest({
                 request,
                 shape: postRequestShapes[AppRoute.CreateDocument],
             });
-            await createEntry({
+            const id = await createEntry({
                 rawPath: body.name,
                 userName,
+                dataDir,
                 fileRecords,
                 async write() {
                     const {name, format} = await readDocument({
@@ -304,12 +334,14 @@ export const libraryRoutes = {
                     return name;
                 },
             });
-            response.writeHead(HttpStatus.NoContent).end();
+            sendJson(response, {
+                id,
+            } satisfies typeof createdDocumentShape.runtimeType);
         },
     },
     [AppRoute.CreateFolder]: {
         access: RouteAccess.Session,
-        async handle({request, response, documentsDir, userName, fileRecords}) {
+        async handle({request, response, dataDir, documentsDir, userName, fileRecords}) {
             const body = await readJsonRequest({
                 request,
                 shape: postRequestShapes[AppRoute.CreateFolder],
@@ -317,6 +349,7 @@ export const libraryRoutes = {
             await createEntry({
                 rawPath: body.name,
                 userName,
+                dataDir,
                 fileRecords,
                 async write() {
                     const name = await readRequestedPath({
@@ -333,7 +366,7 @@ export const libraryRoutes = {
     /** Takes the file as the raw body, and its name as the `name` query parameter. */
     [AppRoute.Upload]: {
         access: RouteAccess.Session,
-        async handle({request, response, url, documentsDir, userName, fileRecords}) {
+        async handle({request, response, url, dataDir, documentsDir, userName, fileRecords}) {
             assertPost(request);
             const requestedName = await readStoredFileName({
                 documentsDir,
@@ -383,6 +416,7 @@ export const libraryRoutes = {
                 await createEntry({
                     rawPath: requestedName,
                     userName,
+                    dataDir,
                     fileRecords,
                     async write() {
                         /** Again, since another request may have taken the name during the upload. */

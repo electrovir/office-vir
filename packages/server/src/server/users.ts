@@ -1,3 +1,4 @@
+import {assertWrap} from '@augment-vir/assert';
 import {
     getObjectTypedEntries,
     getObjectTypedValues,
@@ -20,7 +21,7 @@ import {
     recordShape,
 } from 'object-shape-tester';
 import {DataEntry} from '../file-paths.js';
-import {hasUserManager, missingAdminMessage, UserRole} from '../user-role.js';
+import {hasUserManager, missingAdminMessage, UserRole, userRoles} from '../user-role.js';
 import type {
     addUserRequestShape,
     removeUserRequestShape,
@@ -30,6 +31,7 @@ import type {
 import {replaceFile} from '../util/replace-file.js';
 import {RequestError} from './app-route.js';
 import type {FileRecords} from './file-records.js';
+import {namingQueue} from './naming-queue.js';
 
 const credentialsShape = {
     passwordHash: '',
@@ -96,6 +98,41 @@ function assertHasAdmin(users: Readonly<Users>) {
     }
 }
 
+/** The admin in `users` who was added before every other one. */
+function pickFirstAdminName(users: Readonly<Users>) {
+    /**
+     * An object lists its keys in the order they were added, apart from whole numbers, which
+     * {@link assertValidUserName} refuses.
+     */
+    const firstAdmin = getObjectTypedEntries(users).find(
+        ([
+            ,
+            {userRole},
+        ]) => userRoles[userRole].canManageUsers,
+    );
+    return assertWrap.isDefined(firstAdmin, missingAdminMessage)[0];
+}
+
+/**
+ * The current admin who was added before every other one. They become the owner of each file whose
+ * creator isn't known.
+ */
+export async function getFirstAdminName(dataDir: string) {
+    return pickFirstAdminName(await readUsers(dataDir));
+}
+
+/**
+ * Who owns what `userName` just created: `userName`, or the first admin when `userName` was removed
+ * during the request, such as a long upload.
+ */
+export async function getOwnerName({
+    dataDir,
+    userName,
+}: Readonly<{dataDir: string; userName: string}>) {
+    const users = await readUsers(dataDir);
+    return Object.hasOwn(users, userName) ? userName : pickFirstAdminName(users);
+}
+
 /** The user named `userName`, or a 404. */
 function getUser(users: Readonly<Users>, userName: string) {
     const user = Object.hasOwn(users, userName) ? users[userName] : undefined;
@@ -108,12 +145,20 @@ function getUser(users: Readonly<Users>, userName: string) {
     return user;
 }
 
-/** Refuses a name nobody could type reliably with a 400. */
+/**
+ * Refuses, with a 400, a name nobody could type reliably, or one that is only digits, which would
+ * be listed before every other user in the users file no matter when it was added.
+ */
 function assertValidUserName(userName: string) {
     if (!userName || userName !== userName.trim()) {
         throw new RequestError({
             status: HttpStatus.BadRequest,
             message: 'A user needs a name that does not start or end with a space.',
+        });
+    } else if (/^\d+$/.test(userName)) {
+        throw new RequestError({
+            status: HttpStatus.BadRequest,
+            message: 'A name cannot be only digits.',
         });
     }
 }
@@ -242,7 +287,10 @@ export async function addUser({
             });
         }
         /** Deleting someone from the users file by hand leaves their files recorded as theirs. */
-        await fileRecords.forgetUser(userName);
+        await fileRecords.changeOwner({
+            from: userName,
+            to: pickFirstAdminName(users),
+        });
         return {
             ...users,
             [userName]: {
@@ -299,8 +347,8 @@ export async function setUserPassword({
 }
 
 /**
- * Removes a user and ends all of their sessions. Their files stay, with no known creator, so that
- * someone added later under the same name doesn't get them.
+ * Removes a user and ends all of their sessions. The first admin left becomes the owner of their
+ * files, so that someone added later under the same name doesn't get them.
  */
 export async function removeUser({
     dataDir,
@@ -309,15 +357,20 @@ export async function removeUser({
 }: Readonly<
     {dataDir: string; fileRecords: FileRecords} & typeof removeUserRequestShape.runtimeType
 >) {
-    await updateUsers(dataDir, async (users) => {
-        getUser(users, userName);
-        const updatedUsers = omitObjectKeys(users, [
-            userName,
-        ]);
-        assertHasAdmin(updatedUsers);
-        /** Before the user is gone, so removing them again retries this if it fails. */
-        await fileRecords.forgetUser(userName);
-        return updatedUsers;
+    await namingQueue.add(async () => {
+        await updateUsers(dataDir, async (users) => {
+            getUser(users, userName);
+            const updatedUsers = omitObjectKeys(users, [
+                userName,
+            ]);
+            assertHasAdmin(updatedUsers);
+            /** Before the user is gone, so removing them again retries this if it fails. */
+            await fileRecords.changeOwner({
+                from: userName,
+                to: pickFirstAdminName(updatedUsers),
+            });
+            return updatedUsers;
+        });
     });
 }
 

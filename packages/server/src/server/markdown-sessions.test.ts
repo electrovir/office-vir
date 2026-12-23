@@ -13,13 +13,16 @@ import {chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile} from 'n
 import {createServer, Server} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {assertWrapValidShape} from 'object-shape-tester';
 import {chromium} from 'playwright';
 import {buildUrl} from 'url-vir';
 import WebSocket from 'ws';
 import {readAuthMessage} from 'y-protocols/auth.js';
 import {messageAuth, WebsocketProvider} from 'y-websocket';
 import {Doc} from 'yjs';
+import {buildDocumentPath} from '../document-path.js';
 import {DataEntry} from '../file-paths.js';
+import {libraryShape} from '../library-api.js';
 import {markdownSocketRoute, markdownTextName} from '../markdown-socket-route.js';
 import {SaveRefusal} from '../save-refusal.js';
 import {UserRole} from '../user-role.js';
@@ -123,25 +126,41 @@ async function withRoutedServer(
     }
 }
 
-/** Opens the editor page of `name` and gives the id it holds for the file. */
-async function openEditorPage({
+/** The URL of the page that opens the file at `name`. */
+async function buildFileUrl({
     origin,
     cookie,
     name,
 }: Readonly<{origin: string; cookie: string; name: string}>) {
-    const response = await fetch(
-        buildUrl(origin, {
-            pathname: AppRoute.Edit,
-            search: {
-                name,
-            },
-        }).href,
-        {
-            headers: {
-                cookie,
-            },
-        },
+    const library = assertWrapValidShape(
+        await (
+            await fetch(
+                buildUrl(origin, {
+                    pathname: AppRoute.Library,
+                }).href,
+                {
+                    headers: {
+                        cookie,
+                    },
+                },
+            )
+        ).json(),
+        libraryShape,
     );
+    return buildUrl(origin, {
+        pathname: buildDocumentPath(
+            assertWrap.isDefined(library.documents.find((file) => file.name === name)).id,
+        ),
+    }).href;
+}
+
+/** Opens the editor page of `name` and gives the id it holds for the file. */
+async function openEditorPage(params: Readonly<{origin: string; cookie: string; name: string}>) {
+    const response = await fetch(await buildFileUrl(params), {
+        headers: {
+            cookie: params.cookie,
+        },
+    });
     return assertWrap.isDefined((await response.text()).match(/data-file-id="([^"]+)"/)?.[1]);
 }
 
@@ -239,7 +258,7 @@ async function readRefusalStatus({
 
 describe('markdown editor WebSocket', () => {
     it('keeps separate Markdown files isolated in two tabs of one browser', async () => {
-        await withRoutedServer(async ({origin, documentsDir, hasOpenDocuments}) => {
+        await withRoutedServer(async ({origin, documentsDir, hasOpenDocuments, logIn}) => {
             await writeFile(join(documentsDir, 'other.md'), 'other');
             const browser = await chromium.launch();
             try {
@@ -261,12 +280,11 @@ describe('markdown editor WebSocket', () => {
                 }>) {
                     const page = await context.newPage();
                     await page.goto(
-                        buildUrl(origin, {
-                            pathname: AppRoute.Edit,
-                            search: {
-                                name,
-                            },
-                        }).href,
+                        await buildFileUrl({
+                            origin,
+                            cookie: await logIn(),
+                            name,
+                        }),
                     );
                     const editor = page.locator('#editor .cm-content');
                     await waitUntil(async () => (await editor.innerText()).includes(expectedText));
@@ -737,7 +755,7 @@ describe('markdown editor WebSocket', () => {
                 {
                     statuses: [
                         HttpStatus.NoContent,
-                        HttpStatus.NoContent,
+                        HttpStatus.Ok,
                     ],
                     reason: SaveRefusal.FileGone,
                     file: '',
@@ -764,29 +782,41 @@ describe('markdown editor WebSocket', () => {
         });
     });
     it('does not save an edit whose user may no longer change the file', async () => {
-        await withRoutedServer(async ({origin, dataDir, documentsDir, hasOpenDocuments, logIn}) => {
-            const editor = await connectEditor({
-                origin,
-                cookie: await logIn(),
-                name: 'notes.md',
-            });
-            await waitUntil(() => editor.text.toJSON() === 'start\n');
-            await waitUntil(async () => {
-                return (await readdir(join(dataDir, DataEntry.MarkdownHistory)).catch(() => []))
-                    .length;
-            });
-            /** Written directly, since changing a role through the server closes the socket too. */
-            const usersPath = join(dataDir, DataEntry.Users);
-            editor.text.insert(0, 'edited ');
-            await writeFile(
-                usersPath,
-                (await readFile(usersPath, 'utf8')).replaceAll(UserRole.Admin, UserRole.Restricted),
-            );
-            await waitUntil(() => !hasOpenDocuments());
-            editor.disconnect();
+        await withRoutedServer(
+            async ({origin, dataDir, documentsDir, fileRecords, hasOpenDocuments, logIn}) => {
+                await fileRecords.record({
+                    path: 'notes.md',
+                    userName: 'bob',
+                });
+                const editor = await connectEditor({
+                    origin,
+                    cookie: await logIn(),
+                    name: 'notes.md',
+                });
+                await waitUntil(() => editor.text.toJSON() === 'start\n');
+                await waitUntil(async () => {
+                    return (await readdir(join(dataDir, DataEntry.MarkdownHistory)).catch(() => []))
+                        .length;
+                });
+                /** Written directly, since changing a role through the server closes the socket too. */
+                const usersPath = join(dataDir, DataEntry.Users);
+                editor.text.insert(0, 'edited ');
+                await writeFile(
+                    usersPath,
+                    (await readFile(usersPath, 'utf8')).replaceAll(
+                        UserRole.Admin,
+                        UserRole.Restricted,
+                    ),
+                );
+                await waitUntil(() => !hasOpenDocuments());
+                editor.disconnect();
 
-            assert.strictEquals(await readFile(join(documentsDir, 'notes.md'), 'utf8'), 'start\n');
-        });
+                assert.strictEquals(
+                    await readFile(join(documentsDir, 'notes.md'), 'utf8'),
+                    'start\n',
+                );
+            },
+        );
     });
     it('closes an open socket once its user changes password, and only then', async () => {
         await withRoutedServer(async ({origin, dataDir, hasOpenDocuments, logIn}) => {

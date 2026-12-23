@@ -61,8 +61,7 @@ async function readBrowserBundle(script: BrowserScript) {
 const browserScriptPaths = {
     [BrowserScript.MarkdownEditor]: AppRoute.MarkdownScript,
     [BrowserScript.EuroOfficeEditor]: AppRoute.EuroOfficeScript,
-    [BrowserScript.Home]: AppRoute.HomeScript,
-    [BrowserScript.Settings]: AppRoute.SettingsScript,
+    [BrowserScript.App]: AppRoute.AppScript,
 } as const satisfies Record<BrowserScript, AppRoute>;
 
 /** Serves every {@link BrowserScript}'s bundle to the pages that load it. */

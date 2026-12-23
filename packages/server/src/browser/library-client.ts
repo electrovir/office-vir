@@ -15,6 +15,11 @@ export function findParentFolder(path: string) {
     return path.split('/').slice(0, -1).join('/');
 }
 
+/** How the pages show `folder`, where `''` is the documents folder itself. */
+export function formatFolderLabel(folder: string) {
+    return folder ? `Documents/${folder}` : 'Documents';
+}
+
 export function findBaseName(path: string) {
     return path.split('/').at(-1) || path;
 }
@@ -55,7 +60,7 @@ export async function postJson<const Route extends keyof PostBodies>(
     route: Route,
     body: Readonly<PostBodies[Route]>,
 ) {
-    await sendRequest(buildRoute(route), {
+    return await sendRequest(buildRoute(route), {
         method: HttpMethod.Post,
         headers: {
             'content-type': 'application/json',

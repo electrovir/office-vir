@@ -2,6 +2,7 @@ import {assert} from '@augment-vir/assert';
 import {HttpStatus} from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
 import {UserRole} from '../user-role.js';
+import {toPathKey} from '../util/path-key.js';
 import {AppRoute} from './app-route.js';
 import {
     buildRouteUrl,
@@ -193,7 +194,7 @@ describe('settingsRoutes', () => {
             );
         });
     });
-    it('does not give a new user the files of a removed one with the same name', async () => {
+    it('gives the files of a removed user to the first admin, not to a new user of that name', async () => {
         await withTestServer(async (testServer) => {
             const headers = await logInAlice(testServer);
             await postJson({
@@ -216,19 +217,25 @@ describe('settingsRoutes', () => {
                 },
             });
 
-            assert.strictEquals(
-                await postJson({
-                    testServer,
-                    headers: await logInBob({
+            assert.deepEquals(
+                {
+                    trashed: await postJson({
                         testServer,
-                        userRole: UserRole.Restricted,
+                        headers: await logInBob({
+                            testServer,
+                            userRole: UserRole.Restricted,
+                        }),
+                        route: AppRoute.Trash,
+                        body: {
+                            name: 'Bob folder',
+                        },
                     }),
-                    route: AppRoute.Trash,
-                    body: {
-                        name: 'Bob folder',
-                    },
-                }),
-                HttpStatus.Forbidden,
+                    alicePaths: await testServer.fileRecords.listPathKeysOwnedBy('alice'),
+                },
+                {
+                    trashed: HttpStatus.Forbidden,
+                    alicePaths: [toPathKey('bob folder')],
+                },
             );
         });
     });

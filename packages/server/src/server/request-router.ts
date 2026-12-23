@@ -15,10 +15,12 @@ import type {Duplex} from 'node:stream';
 import {type SecureContext, TLSSocket} from 'node:tls';
 import {buildUrl, UrlEncoding} from 'url-vir';
 import {WebSocketServer} from 'ws';
+import {findDocumentId} from '../document-path.js';
 import {vendorRootDir} from '../file-paths.js';
 import {markdownSocketPath} from '../markdown-socket-route.js';
 import {userRoles} from '../user-role.js';
 import {aboutRoutes} from './about-routes.js';
+import {appPageRoutes} from './app-page-routes.js';
 import {
     type AccessGrant,
     AppRoute,
@@ -44,6 +46,7 @@ import {watchUsers} from './users.js';
 
 const appRoutes = {
     ...loginRoutes,
+    ...appPageRoutes,
     ...documentsRoutes,
     ...libraryRoutes,
     ...imageRoutes,
@@ -224,6 +227,14 @@ const accessChecks: {
     },
 };
 
+/** The route that serves `pathname`, or `undefined` when none does. */
+function findAppRoute(pathname: string) {
+    if (findDocumentId(pathname)) {
+        return AppRoute.Document;
+    }
+    return check.isEnumValue(pathname, AppRoute) ? pathname : undefined;
+}
+
 /**
  * Serves `request` when it is for an {@link AppRoute} or an editor asset or font, redirecting a
  * route's path with a trailing slash to the one without. Every other non-administrative request
@@ -255,7 +266,7 @@ export async function routeRequest({
         value: url.pathname,
         suffix: '/',
     });
-    if (trimmedPath !== url.pathname && check.isEnumValue(trimmedPath, AppRoute)) {
+    if (trimmedPath !== url.pathname && findAppRoute(trimmedPath)) {
         baseContext.response
             .writeHead(HttpStatus.TemporaryRedirect, {
                 location: `${trimmedPath}${url.search}`,
@@ -263,8 +274,9 @@ export async function routeRequest({
             .end();
         return;
     }
-    if (check.isEnumValue(url.pathname, AppRoute)) {
-        const route: RouteDefinition = appRoutes[url.pathname];
+    const appRoute = findAppRoute(url.pathname);
+    if (appRoute) {
+        const route: RouteDefinition = appRoutes[appRoute];
         const grant = await accessChecks[route.access].findGrant(context);
         if (!grant) {
             await accessChecks[route.access].reject(context);

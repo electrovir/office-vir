@@ -1,11 +1,11 @@
 // cspell:word nosniff
-import {HttpStatus} from '@augment-vir/common';
+import {HttpStatus, type SelectFrom} from '@augment-vir/common';
 import {createReadStream} from 'node:fs';
 import {stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {imageInsertRequestShape, type imageInsertShape} from '../library-api.js';
-import {AppRoute, RouteAccess, type RouteDefinition} from './app-route.js';
+import {AppRoute, RouteAccess, type RouteContext, type RouteDefinition} from './app-route.js';
 import {findFileExtension, type ImageContentType} from './document-formats.js';
 import {readRemoteImage} from './remote-images.js';
 import {readImage} from './requested-paths.js';
@@ -32,23 +32,36 @@ function buildImageHeaders(contentType: ImageContentType) {
     };
 }
 
+/** Sends the image in the documents folder that `rawPath` names in any letter case. */
+export async function sendImage({
+    response,
+    documentsDir,
+    rawPath,
+}: Readonly<SelectFrom<RouteContext, {response: true; documentsDir: true}> & {rawPath: string}>) {
+    const {name, contentType} = await readImage({
+        documentsDir,
+        rawPath,
+    });
+    const filePath = join(documentsDir, name);
+    await assertFile({
+        name,
+        filePath,
+    });
+    response.writeHead(HttpStatus.Ok, buildImageHeaders(contentType));
+    await pipeline(createReadStream(filePath), response);
+}
+
 /** Shows the images in the documents folder, and the images of other sites, to the editors. */
 export const imageRoutes = {
     /** An image in the documents folder, named by the `name` query parameter. */
     [AppRoute.Image]: {
         access: RouteAccess.Session,
         async handle({response, url, documentsDir}) {
-            const {name, contentType} = await readImage({
+            await sendImage({
+                response,
                 documentsDir,
                 rawPath: url.searchParams.get('name') || '',
             });
-            const filePath = join(documentsDir, name);
-            await assertFile({
-                name,
-                filePath,
-            });
-            response.writeHead(HttpStatus.Ok, buildImageHeaders(contentType));
-            await pipeline(createReadStream(filePath), response);
         },
     },
     /** The image at the web address in the `url` query parameter, loaded by this server. */

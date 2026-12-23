@@ -1,23 +1,29 @@
-import {assert, waitUntil} from '@augment-vir/assert';
+import {assert, assertWrap, check, waitUntil} from '@augment-vir/assert';
 import {
     convertByteSize,
     createArray,
     getObjectTypedEntries,
     HttpMethod,
     HttpStatus,
+    wait,
 } from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
+import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdir, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {type IncomingMessage, request} from 'node:http';
 import {join} from 'node:path';
+import {buildDocumentPath} from '../document-path.js';
 import {DataEntry} from '../file-paths.js';
 import {type libraryShape} from '../library-api.js';
 import {UserRole} from '../user-role.js';
+import {toPathKey} from '../util/path-key.js';
 import {AppRoute} from './app-route.js';
 import {maxDocumentSize} from './document-formats.js';
 import {
+    buildFileRoute,
     buildRouteUrl,
+    ensureFileId,
     fetchText,
     logInAlice,
     logInBob,
@@ -246,10 +252,10 @@ describe('libraryRoutes', () => {
                 {
                     statuses: [
                         HttpStatus.NoContent,
-                        HttpStatus.NoContent,
-                        HttpStatus.NoContent,
-                        HttpStatus.NoContent,
-                        HttpStatus.NoContent,
+                        HttpStatus.Ok,
+                        HttpStatus.Ok,
+                        HttpStatus.Ok,
+                        HttpStatus.Ok,
                         HttpStatus.Conflict,
                         HttpStatus.Conflict,
                         HttpStatus.BadRequest,
@@ -753,14 +759,17 @@ describe('libraryRoutes', () => {
                     name: 'TAXES/Notes.md',
                 }),
             ];
-            const fileId = await testServer.fileRecords.ensureId('Taxes/Notes.md');
+            const fileId = await ensureFileId({
+                testServer,
+                name: 'Taxes/Notes.md',
+            });
             const editPage = await fetchText({
                 testServer,
                 headers,
-                route: AppRoute.Edit,
-                search: {
-                    name: 'taxes/NOTES.MD',
-                },
+                route: await buildFileRoute({
+                    testServer,
+                    name: 'Taxes/Notes.md',
+                }),
             });
             const taken = [
                 await postName({
@@ -825,7 +834,7 @@ describe('libraryRoutes', () => {
                 {
                     created: [
                         HttpStatus.NoContent,
-                        HttpStatus.NoContent,
+                        HttpStatus.Ok,
                     ],
                     opensStoredName: true,
                     opensSameFile: true,
@@ -864,7 +873,10 @@ describe('libraryRoutes', () => {
                 route: AppRoute.CreateDocument,
                 name: 'Notes.md',
             });
-            const fileId = await testServer.fileRecords.ensureId('Notes.md');
+            const fileId = await ensureFileId({
+                testServer,
+                name: 'Notes.md',
+            });
             await rename(
                 join(testServer.documentsDir, 'Notes.md'),
                 join(testServer.documentsDir, 'NOTES.md'),
@@ -872,10 +884,10 @@ describe('libraryRoutes', () => {
             const editPage = await fetchText({
                 testServer,
                 headers,
-                route: AppRoute.Edit,
-                search: {
-                    name: 'notes.md',
-                },
+                route: await buildFileRoute({
+                    testServer,
+                    name: 'Notes.md',
+                }),
             });
 
             assert.deepEquals(
@@ -922,12 +934,51 @@ describe('libraryRoutes', () => {
                 {
                     upload: bobResponse.statusCode,
                     files: await listDocumentsDir(testServer),
-                    bobCreated: await testServer.fileRecords.listPathKeysCreatedBy('bob'),
+                    bobCreated: await testServer.fileRecords.listPathKeysOwnedBy('bob'),
                 },
                 {
                     upload: HttpStatus.Conflict,
                     files: ['report.docx'],
                     bobCreated: [],
+                },
+            );
+        });
+    });
+    it('gives an upload to the first admin when its user is removed before it finishes', async () => {
+        await withTestServer(async (testServer) => {
+            const headers = await logInAlice(testServer);
+            const bobUpload = startUpload({
+                testServer,
+                headers: await logInBob({
+                    testServer,
+                    userRole: UserRole.Restricted,
+                }),
+                name: 'report.docx',
+                contentLength: 'partial'.length + 1,
+            });
+            await waitUntil(async () => (await readdir(testServer.documentsDir)).length === 1);
+            await postJson({
+                testServer,
+                headers,
+                route: AppRoute.RemoveUser,
+                body: {
+                    userName: 'bob',
+                },
+            });
+            bobUpload.end('.');
+            const [bobResponse] = (await once(bobUpload, 'response')) satisfies unknown[] as [
+                IncomingMessage,
+            ];
+            bobResponse.resume();
+
+            assert.deepEquals(
+                {
+                    alice: await testServer.fileRecords.listPathKeysOwnedBy('alice'),
+                    bob: await testServer.fileRecords.listPathKeysOwnedBy('bob'),
+                },
+                {
+                    alice: [toPathKey('report.docx')],
+                    bob: [],
                 },
             );
         });
@@ -965,7 +1016,7 @@ describe('libraryRoutes', () => {
                 {
                     statuses: createArray(5, () => {
                         return [
-                            HttpStatus.NoContent,
+                            HttpStatus.Ok,
                             HttpStatus.Conflict,
                         ];
                     }),
@@ -1056,7 +1107,10 @@ describe('libraryRoutes', () => {
                 hasEditor: true,
                 userNames: [],
             });
-            await testServer.fileRecords.ensureId('taxes/2026.xlsx');
+            await ensureFileId({
+                testServer,
+                name: 'taxes/2026.xlsx',
+            });
             const headers = await logInAlice(testServer);
             function trash(name: string) {
                 return postJson({
@@ -1217,9 +1271,9 @@ describe('libraryRoutes', () => {
                 },
                 {
                     created: [
+                        HttpStatus.Ok,
                         HttpStatus.NoContent,
-                        HttpStatus.NoContent,
-                        HttpStatus.NoContent,
+                        HttpStatus.Ok,
                         HttpStatus.NoContent,
                     ],
                     refused: [
@@ -1229,7 +1283,7 @@ describe('libraryRoutes', () => {
                         HttpStatus.Forbidden,
                     ],
                     renamed: HttpStatus.NoContent,
-                    aliceAddsToBobsFolder: HttpStatus.NoContent,
+                    aliceAddsToBobsFolder: HttpStatus.Ok,
                     mixedFolder: HttpStatus.Forbidden,
                     readOnlyPaths: [
                         'alice.md',
@@ -1339,7 +1393,171 @@ describe('libraryRoutes', () => {
             );
         });
     });
-    it('serves the home page and its script', async () => {
+    it('gives the details of each file, keeping when it was created through a save', async () => {
+        await withTestServer(async (testServer) => {
+            const headers = await logInAlice(testServer);
+            await postName({
+                testServer,
+                headers,
+                route: AppRoute.CreateFolder,
+                name: 'drafts',
+            });
+            await upload({
+                testServer,
+                headers: await logInBob({
+                    testServer,
+                    userRole: UserRole.Normal,
+                }),
+                name: 'uploaded.md',
+                contents: 'uploaded',
+            });
+            const addedPath = join(testServer.documentsDir, 'added.md');
+            await writeFile(addedPath, 'added');
+            async function fetchFiles() {
+                const response = await fetch(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.Library,
+                    }),
+                    {
+                        headers,
+                    },
+                );
+                const {documents}: typeof libraryShape.runtimeType = await response.json();
+                return documents.toSorted((first, second) => first.name.localeCompare(second.name));
+            }
+            const before = await fetchFiles();
+            /** A save replaces the file, which gives it a new birth time. */
+            const savedPath = join(testServer.documentsDir, 'saved.tmp');
+            await wait({
+                milliseconds: 20,
+            });
+            await writeFile(savedPath, 'added and saved');
+            await rename(savedPath, addedPath);
+            await postJson({
+                testServer,
+                headers,
+                route: AppRoute.Move,
+                body: {
+                    from: 'added.md',
+                    to: 'drafts/added.md',
+                },
+            });
+            const after = await fetchFiles();
+
+            assert.deepEquals(
+                {
+                    before: before.map(({name, size, ownerName}) => {
+                        return {
+                            name,
+                            size,
+                            ownerName,
+                        };
+                    }),
+                    after: after.map(({name, size}) => {
+                        return {
+                            name,
+                            size,
+                        };
+                    }),
+                    alicePaths: await testServer.fileRecords.listPathKeysOwnedBy('alice'),
+                    keepsIds: check.jsonEquals(
+                        after.map(({id}) => id),
+                        before.map(({id}) => id),
+                    ),
+                    keepsCreatedAt: check.jsonEquals(
+                        after.map(({createdAt}) => createdAt),
+                        before.map(({createdAt}) => createdAt),
+                    ),
+                    isModifiedLater:
+                        assertWrap.isDefined(after[0]).modifiedAt >
+                        assertWrap.isDefined(before[0]).modifiedAt,
+                },
+                {
+                    before: [
+                        {
+                            name: 'added.md',
+                            size: {
+                                bytes: 5,
+                            },
+                            ownerName: 'alice',
+                        },
+                        {
+                            name: 'uploaded.md',
+                            size: {
+                                bytes: 8,
+                            },
+                            ownerName: 'bob',
+                        },
+                    ],
+                    after: [
+                        {
+                            name: 'drafts/added.md',
+                            size: {
+                                bytes: 15,
+                            },
+                        },
+                        {
+                            name: 'uploaded.md',
+                            size: {
+                                bytes: 8,
+                            },
+                        },
+                    ],
+                    alicePaths: [
+                        'drafts',
+                        'drafts/added.md',
+                    ].map(toPathKey),
+                    keepsIds: true,
+                    keepsCreatedAt: true,
+                    isModifiedLater: true,
+                },
+            );
+        });
+    });
+    it('opens an image by its id, and no file for an id it does not know', async () => {
+        await withTestServer(async (testServer) => {
+            const headers = await logInAlice(testServer);
+            await writeFile(join(testServer.documentsDir, 'logo.png'), 'image');
+
+            assert.deepEquals(
+                {
+                    image: await fetchText({
+                        testServer,
+                        headers,
+                        route: await buildFileRoute({
+                            testServer,
+                            name: 'logo.png',
+                        }),
+                    }),
+                    unknown: (
+                        await fetchText({
+                            testServer,
+                            headers,
+                            route: buildDocumentPath(randomUUID()),
+                        })
+                    ).status,
+                    routePattern: (
+                        await fetchText({
+                            testServer,
+                            headers,
+                            route: AppRoute.Document,
+                        })
+                    ).status,
+                },
+                {
+                    image: {
+                        status: HttpStatus.Ok,
+                        contentType: 'image/png',
+                        body: 'image',
+                    },
+                    unknown: HttpStatus.NotFound,
+                    routePattern: HttpStatus.NotFound,
+                },
+            );
+        });
+    });
+    it('serves the home page and the app script', async () => {
         await withTestServer(async (testServer) => {
             const headers = await logInAlice(testServer);
 
@@ -1351,23 +1569,23 @@ describe('libraryRoutes', () => {
             const script = await fetchText({
                 testServer,
                 headers,
-                route: AppRoute.HomeScript,
+                route: AppRoute.AppScript,
             });
 
             assert.deepEquals(
                 {
                     pageStatus: page.status,
-                    pageLoadsScript: page.body.includes(AppRoute.HomeScript),
+                    pageLoadsScript: page.body.includes(AppRoute.AppScript),
                     pageUser: page.body.includes('data-user="alice"'),
                     scriptStatus: script.status,
-                    scriptDefinesHome: script.body.includes('office-vir-home'),
+                    scriptDefinesApp: script.body.includes('office-vir-app'),
                 },
                 {
                     pageStatus: HttpStatus.Ok,
                     pageLoadsScript: true,
                     pageUser: true,
                     scriptStatus: HttpStatus.Ok,
-                    scriptDefinesHome: true,
+                    scriptDefinesApp: true,
                 },
             );
         });

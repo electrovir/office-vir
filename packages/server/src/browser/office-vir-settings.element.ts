@@ -1,6 +1,6 @@
 import {getObjectTypedEntries} from '@augment-vir/common';
 import {css, defineElement, html, type HtmlInterpolation, nothing} from 'element-vir';
-import {LucideFolderIcon, tooltip, ViraIcon, ViraThemeClient} from 'vira';
+import {LucideFolderIcon, tooltip, ViraIcon} from 'vira';
 import {
     type AccessGrant,
     AppRoute,
@@ -122,22 +122,6 @@ export const OfficeVirSettings = defineElement<
             margin: 0;
         }
     `,
-    state() {
-        return {
-            themeClient: undefined satisfies ViraThemeClient | undefined as
-                | ViraThemeClient
-                | undefined,
-        };
-    },
-    init({updateState}) {
-        updateState({
-            /** Keeps the Vira colors in the system's light or dark mode. */
-            themeClient: new ViraThemeClient(),
-        });
-    },
-    cleanup({state}) {
-        state.themeClient?.destroy();
-    },
     render({inputs}) {
         return html`
             <header class="top">

@@ -6,11 +6,13 @@ import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {UserRole} from '../user-role.js';
+import {toPathKey} from '../util/path-key.js';
 import {createFileRecords} from './file-records.js';
 import {
     addUser,
     backfillUserRoles,
     findSessionUser,
+    getFirstAdminName,
     isUserPassword,
     listUsers,
     saveUser,
@@ -198,14 +200,22 @@ describe(saveUser.name, () => {
             ]);
         });
     });
-    it('refuses a new name that starts or ends with a space', async () => {
+    it('refuses a new name that starts or ends with a space or is only digits', async () => {
         await withDataDir(async (dataDir) => {
-            await assert.throws(
-                saveUser({
-                    dataDir,
-                    userName: 'alice ',
-                    password: 'alice password',
-                }),
+            await awaitedForEach(
+                [
+                    'alice ',
+                    '7',
+                ],
+                async (userName) => {
+                    await assert.throws(
+                        saveUser({
+                            dataDir,
+                            userName,
+                            password: 'some password',
+                        }),
+                    );
+                },
             );
             assert.deepEquals(await listUsers(dataDir), []);
         });
@@ -215,6 +225,11 @@ describe(saveUser.name, () => {
 describe(addUser.name, () => {
     it('does not give a new user the files of an old one with the same name', async () => {
         await withDataDir(async (dataDir) => {
+            await saveUser({
+                dataDir,
+                userName: 'alice',
+                password: 'alice password',
+            });
             const fileRecords = await createFileRecords(new PGlite());
             await fileRecords.record({
                 path: 'notes.md',
@@ -228,7 +243,58 @@ describe(addUser.name, () => {
                 userRole: UserRole.Restricted,
             });
 
-            assert.deepEquals(await fileRecords.listPathKeysCreatedBy('bob'), []);
+            assert.deepEquals(
+                {
+                    alice: await fileRecords.listPathKeysOwnedBy('alice'),
+                    bob: await fileRecords.listPathKeysOwnedBy('bob'),
+                },
+                {
+                    alice: [toPathKey('notes.md')],
+                    bob: [],
+                },
+            );
+        });
+    });
+});
+
+describe(getFirstAdminName.name, () => {
+    it('gives the admin added first, until they stop being one', async () => {
+        await withDataDir(async (dataDir) => {
+            await saveUser({
+                dataDir,
+                userName: 'zoe',
+                password: 'zoe password',
+            });
+            await addUser({
+                dataDir,
+                fileRecords: await createFileRecords(new PGlite()),
+                userName: 'alice',
+                password: 'alice password',
+                userRole: UserRole.Admin,
+            });
+            /** A later password must not make its user any newer. */
+            await saveUser({
+                dataDir,
+                userName: 'zoe',
+                password: 'new password',
+            });
+            const before = await getFirstAdminName(dataDir);
+            await setUserRole({
+                dataDir,
+                userName: 'zoe',
+                userRole: UserRole.Normal,
+            });
+
+            assert.deepEquals(
+                {
+                    before,
+                    after: await getFirstAdminName(dataDir),
+                },
+                {
+                    before: 'zoe',
+                    after: 'alice',
+                },
+            );
         });
     });
 });

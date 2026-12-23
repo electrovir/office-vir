@@ -1,13 +1,19 @@
 // cspell:word contenteditable
-import {assert, waitUntil} from '@augment-vir/assert';
-import {HttpMethod} from '@augment-vir/common';
+import {assert, assertWrap, waitUntil} from '@augment-vir/assert';
+import {awaitedBlockingMap, createArray, HttpMethod} from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
 import {mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {parseUrl} from 'url-vir';
 import {AppRoute} from '../server/app-route.js';
-import {buildRouteUrl, logInAlice, logInBob, withTestServer} from '../server/test-server.mock.js';
+import {
+    buildFileRoute,
+    buildRouteUrl,
+    logInAlice,
+    logInBob,
+    withTestServer,
+} from '../server/test-server.mock.js';
 import {UserRole} from '../user-role.js';
 
 /** A valid 1x1 PNG, so the editor, preview, and PDF all have a real image to load. */
@@ -21,19 +27,23 @@ describe('document dashboard', () => {
             await writeFile(join(testServer.documentsDir, 'drafts', 'notes.md'), '');
             const browser = await chromium.launch();
             try {
-                const page = await browser.newPage({
+                const context = await browser.newContext({
                     extraHTTPHeaders: await logInAlice(testServer),
                 });
-                await page.routeWebSocket('**/*', () => {});
-                await page.goto(
+                await context.routeWebSocket('**/*', () => {});
+                const listPage = await context.newPage();
+                await listPage.goto(
                     buildRouteUrl({
                         testServer,
                         route: AppRoute.List,
                     }),
                 );
-                await page.locator('[data-test-id=view-list]').click();
-                await page.locator('[data-test-id=expand-folder]').click();
-                await page.locator('[data-test-id=document-row] .row-name').click();
+                await listPage.locator('[data-test-id=view-list]').click();
+                await listPage.locator('[data-test-id=expand-folder]').click();
+                const [page] = await Promise.all([
+                    context.waitForEvent('page'),
+                    listPage.locator('[data-test-id=document-row] .row-name').dblclick(),
+                ]);
                 await page.locator('#editor .cm-content').click();
                 await page.keyboard.insertText('# Notes\n\n![Photo](missing.png)');
                 await page.locator('[data-test-id=preview]').click();
@@ -53,6 +63,300 @@ describe('document dashboard', () => {
                     {
                         fileName: 'notes.pdf',
                         failure: null,
+                    },
+                );
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+    it('shows the details of a clicked file and opens a double clicked one in a new tab', async () => {
+        await withTestServer(async (testServer) => {
+            await mkdir(join(testServer.documentsDir, 'drafts'));
+            await writeFile(join(testServer.documentsDir, 'drafts', 'inside.md'), '');
+            await mkdir(join(testServer.documentsDir, 'outer', 'first'), {
+                recursive: true,
+            });
+            await mkdir(join(testServer.documentsDir, 'outer', 'second'));
+            await writeFile(join(testServer.documentsDir, 'notes.md'), 'some notes');
+            const browser = await chromium.launch();
+            try {
+                const context = await browser.newContext({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                });
+                await context.routeWebSocket('**/*', () => {});
+                const page = await context.newPage();
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.List,
+                    }),
+                );
+                await page.locator('[data-test-id=view-icons]').click();
+                /** What is inside each folder takes its place between the two clicks. */
+                const doubleClickedFolders = await awaitedBlockingMap(
+                    [
+                        'outer',
+                        'drafts',
+                    ],
+                    async (folder) => {
+                        await page
+                            .locator('[data-test-id=folder-row] button', {
+                                hasText: folder,
+                            })
+                            .dblclick();
+                        const {search} = parseUrl(page.url());
+                        await page.goBack();
+                        return search;
+                    },
+                );
+                const openedPaths = await awaitedBlockingMap(
+                    [
+                        'list',
+                        'icons',
+                        'columns',
+                    ],
+                    async (view) => {
+                        await page.locator(`[data-test-id=view-${view}]`).click();
+                        const file = page.locator('[data-test-id=document-row] button', {
+                            hasText: 'notes',
+                        });
+                        const [opened] = await Promise.all([
+                            context.waitForEvent('page'),
+                            file.dblclick(),
+                        ]);
+                        await opened.waitForURL('**/documents/*');
+                        const {pathname} = parseUrl(opened.url());
+                        await opened.close();
+                        return pathname;
+                    },
+                );
+
+                await page.reload();
+                await page.locator('[data-test-id=document-row] button').click();
+                const details = await page
+                    .locator('[data-test-id=file-details] dd')
+                    .allInnerTexts();
+                const filePath = await buildFileRoute({
+                    testServer,
+                    name: 'notes.md',
+                });
+                assert.deepEquals(
+                    {
+                        openedPaths,
+                        doubleClickedFolders,
+                        details: details.slice(0, 4),
+                        openTabs: context.pages().length,
+                    },
+                    {
+                        openedPaths: [
+                            filePath,
+                            filePath,
+                            filePath,
+                        ],
+                        doubleClickedFolders: [
+                            '?folder=outer',
+                            '?folder=drafts',
+                        ],
+                        details: [
+                            'Markdown',
+                            '10 bytes',
+                            'Documents',
+                            'alice',
+                        ],
+                        openTabs: 1,
+                    },
+                );
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+    it('opens a double clicked file at the bottom of a narrow window', async () => {
+        await withTestServer(async (testServer) => {
+            await createArray(20, async (index) => {
+                await writeFile(join(testServer.documentsDir, `notes-${index}.md`), '');
+            });
+            const browser = await chromium.launch();
+            try {
+                const context = await browser.newContext({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                    viewport: {
+                        width: 600,
+                        height: 700,
+                    },
+                });
+                await context.routeWebSocket('**/*', () => {});
+                const page = await context.newPage();
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.List,
+                    }),
+                );
+                await page.locator('[data-test-id=document-row]').nth(19).waitFor();
+                /**
+                 * The last row that the details pane, which has nothing to show yet, leaves in
+                 * view.
+                 */
+                const position = assertWrap.isDefined(
+                    await page.evaluate(() => {
+                        const root = document
+                            .querySelector('office-vir-app')
+                            ?.shadowRoot?.querySelector('office-vir-home')?.shadowRoot;
+                        const paneTop = root
+                            ?.querySelector('office-vir-file-details')
+                            ?.getBoundingClientRect().top;
+                        return [
+                            ...(root?.querySelectorAll('[data-test-id=document-row] .row-name') ||
+                                []),
+                        ]
+                            .map((row) => row.getBoundingClientRect())
+                            .filter((row) => row.bottom < (paneTop || 0))
+                            .map((row) => {
+                                return {
+                                    x: row.x + 20,
+                                    y: row.y + row.height / 2,
+                                };
+                            })
+                            .at(-1);
+                    }),
+                );
+                const [opened] = await Promise.all([
+                    context.waitForEvent('page', {
+                        timeout: 10_000,
+                    }),
+                    page.mouse.dblclick(position.x, position.y, {
+                        delay: 50,
+                    }),
+                ]);
+                await opened.waitForURL('**/documents/*');
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+    it('selects a file with one press of Enter and opens it with the next', async () => {
+        await withTestServer(async (testServer) => {
+            await mkdir(join(testServer.documentsDir, 'drafts'));
+            await writeFile(join(testServer.documentsDir, 'drafts', 'notes.md'), '');
+            const browser = await chromium.launch();
+            try {
+                const context = await browser.newContext({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                });
+                await context.routeWebSocket('**/*', () => {});
+                const page = await context.newPage();
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.List,
+                    }),
+                );
+                await page.locator('[data-test-id=view-list]').click();
+                await page.locator('[data-test-id=folder-row] .row-name').press('Enter');
+                const file = page.locator('[data-test-id=document-row] .row-name');
+                await file.press('Enter');
+                await page.locator('[data-test-id=file-details]').waitFor();
+                const openTabs = context.pages().length;
+                const [opened] = await Promise.all([
+                    context.waitForEvent('page'),
+                    file.press('Enter'),
+                ]);
+                await opened.waitForURL('**/documents/*');
+
+                assert.deepEquals(
+                    {
+                        openTabs,
+                        opened: parseUrl(opened.url()).pathname,
+                    },
+                    {
+                        openTabs: 1,
+                        opened: await buildFileRoute({
+                            testServer,
+                            name: 'drafts/notes.md',
+                        }),
+                    },
+                );
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+    it('uploads a file dropped on the details pane', async () => {
+        await withTestServer(async (testServer) => {
+            const browser = await chromium.launch();
+            try {
+                const context = await browser.newContext({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                });
+                await context.routeWebSocket('**/*', () => {});
+                const page = await context.newPage();
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.List,
+                    }),
+                );
+                await page.locator('office-vir-file-details').evaluate((details) => {
+                    const transfer = new DataTransfer();
+                    transfer.items.add(new File(['some notes'], 'notes.md'));
+                    details.dispatchEvent(
+                        new DragEvent('drop', {
+                            dataTransfer: transfer,
+                            bubbles: true,
+                            composed: true,
+                            cancelable: true,
+                        }),
+                    );
+                });
+                await page.locator('[data-test-id=document-row]').waitFor();
+
+                assert.strictEquals(
+                    await readFile(join(testServer.documentsDir, 'notes.md'), 'utf8'),
+                    'some notes',
+                );
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+    it('opens a created document in a new tab', async () => {
+        await withTestServer(async (testServer) => {
+            const browser = await chromium.launch();
+            try {
+                const context = await browser.newContext({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                });
+                await context.routeWebSocket('**/*', () => {});
+                const page = await context.newPage();
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.List,
+                    }),
+                );
+                await page.locator('[data-test-id=new]').click();
+                await page.locator('[data-test-id=create-md]').click();
+                await page.locator('[data-test-id=dialog-name] input').fill('notes');
+                const [opened] = await Promise.all([
+                    context.waitForEvent('page'),
+                    page.locator('[data-test-id=dialog-submit]').click(),
+                ]);
+                await opened.locator('#editor .cm-content').waitFor();
+                await page.locator('[data-test-id=document-row]').waitFor();
+
+                assert.deepEquals(
+                    {
+                        opened: parseUrl(opened.url()).pathname,
+                        page: parseUrl(page.url()).pathname,
+                    },
+                    {
+                        opened: await buildFileRoute({
+                            testServer,
+                            name: 'notes.md',
+                        }),
+                        page: AppRoute.List,
                     },
                 );
             } finally {
@@ -190,10 +494,10 @@ describe('document dashboard', () => {
                 await page.goto(
                     buildRouteUrl({
                         testServer,
-                        route: AppRoute.Edit,
-                        search: {
+                        route: await buildFileRoute({
+                            testServer,
                             name: 'drafts/notes.md',
-                        },
+                        }),
                     }),
                 );
                 await page.locator('[data-test-id=insert-image]').click();
@@ -361,10 +665,10 @@ describe('document dashboard', () => {
                 await page.goto(
                     buildRouteUrl({
                         testServer,
-                        route: AppRoute.Edit,
-                        search: {
+                        route: await buildFileRoute({
+                            testServer,
                             name: 'shared.md',
-                        },
+                        }),
                     }),
                 );
                 await page.locator('[data-test-id=view-only]').waitFor();

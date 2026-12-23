@@ -26,9 +26,9 @@ Enter a password when prompted, then sign in. The first account is an admin. To 
 
 -   **Admin**: edits every file, adds and removes users, and changes their roles and passwords.
 -   **Normal**: edits every file.
--   **Restricted**: opens every file, but only edits, renames, moves, or trashes files they created. A folder counts as theirs only when they created it and everything in it. Renaming or moving their file still updates links to it in other users' markdown documents.
+-   **Restricted**: opens every file, but only edits, renames, moves, or trashes files they own, which are the ones they created. A folder counts as theirs only when they own it and everything in it. Renaming or moving their file still updates links to it in other users' markdown documents.
 
-Files that were put in the data folder by hand, or were there before roles existed, have no known creator, so restricted users can only open them. Changing someone's role signs them out. Removing someone keeps their files, which then have no known creator either.
+Files that were put in the data folder by hand, or were there before roles existed, belong to the first admin, so restricted users can only open them. Changing someone's role signs them out. Removing someone keeps their files, which then belong to the first admin too.
 
 Resetting someone's password also signs them out. If no admin can sign in, run the command again with an admin's name to set a new password.
 
@@ -87,7 +87,8 @@ export default {
 
 -   Choose **New** to create a document, spreadsheet, presentation, Markdown file, or folder.
 -   Drag files onto the dashboard or choose **Upload**. Supported extensions are `.docx`, `.xlsx`, `.pptx`, and `.md`.
--   Click a document to edit it. Open the same file in another account to collaborate.
+-   Click a file to see its details, such as its size, owner, and dates.
+-   Double-click a file to open it in a new tab. Open the same file in another account to collaborate.
 -   In list view, click a folder's arrow to expand it or double-click the folder to enter it.
 -   Right-click a file to download, rename, move, or trash it. Close open documents before moving them.
 -   In Markdown, use **Preview** to see the rendered text beside the editor and **PDF** to download a copy.

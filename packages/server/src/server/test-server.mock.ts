@@ -1,12 +1,14 @@
 import {assertWrap} from '@augment-vir/assert';
 import {HttpMethod, HttpStatus, type PartialWithUndefined} from '@augment-vir/common';
 import {PGlite} from '@electric-sql/pglite';
+import {getNowInUtcTimezone, toJsDate} from 'date-vir';
 import {SignJWT} from 'jose';
 import {mkdir, mkdtemp, rm} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {buildUrl, UrlEncoding} from 'url-vir';
+import {buildDocumentPath} from '../document-path.js';
 import {DataEntry} from '../file-paths.js';
 import {type UserRole} from '../user-role.js';
 import {PathMap} from '../util/path-map.js';
@@ -128,6 +130,28 @@ export function buildRouteUrl({
             encoding: UrlEncoding.Encode,
         },
     ).href;
+}
+
+/** The id of the file at `name`, recording the file first if office-vir has not seen it yet. */
+export async function ensureFileId({
+    testServer,
+    name,
+}: Readonly<{testServer: TestServer; name: string}>) {
+    const [record] = await testServer.fileRecords.ensureRecords({
+        files: [
+            {
+                path: name,
+                createdAt: toJsDate(getNowInUtcTimezone()),
+            },
+        ],
+        defaultOwnerName: 'alice',
+    });
+    return assertWrap.isDefined(record).id;
+}
+
+/** The path of the page that opens the file at `name`. */
+export async function buildFileRoute(params: Readonly<{testServer: TestServer; name: string}>) {
+    return buildDocumentPath(await ensureFileId(params));
 }
 
 /** A GET of one of the server's own routes, with the parts of the response that tests compare. */

@@ -27,14 +27,14 @@ export async function findReadOnlyPaths({
     if (userRoles[userRole].canModifyEveryFile) {
         return new Set();
     }
-    const createdKeys = new Set(await fileRecords.listPathKeysCreatedBy(userName));
+    const ownedKeys = new Set(await fileRecords.listPathKeysOwnedBy(userName));
     const readOnlyPaths = new Set<string>();
     /** In reverse order, what is inside a folder comes before it, so each only marks its parent. */
     paths
         .toSorted()
         .toReversed()
         .forEach((path) => {
-            if (readOnlyPaths.has(path) || !createdKeys.has(toPathKey(path))) {
+            if (readOnlyPaths.has(path) || !ownedKeys.has(toPathKey(path))) {
                 readOnlyPaths.add(path);
                 readOnlyPaths.add(dirname(path));
             }
@@ -74,7 +74,7 @@ export async function assertCanModifyPath(params: Parameters<typeof canModifyPat
     if (!(await canModifyPath(params))) {
         throw new RequestError({
             status: HttpStatus.Forbidden,
-            message: `You can only change files you created, and '${params.path}' is not one or holds others.`,
+            message: `You can only change files you own, and '${params.path}' is not one or holds others.`,
         });
     }
 }

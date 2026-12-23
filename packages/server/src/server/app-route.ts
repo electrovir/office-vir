@@ -13,11 +13,12 @@ export enum AppRoute {
     Login = '/login',
     Logout = '/logout',
     List = '/documents',
-    Edit = '/documents/edit',
+    /** The page that opens one file. `buildDocumentPath` gives its path for a file's id. */
+    Document = '/documents/:documentId',
     File = '/documents/file',
     Callback = '/documents/callback',
     MarkdownScript = '/documents/markdown-editor.js',
-    HomeScript = '/documents/home.js',
+    AppScript = '/documents/app.js',
     Library = '/documents/api/library',
     CreateDocument = '/documents/api/create-document',
     CreateFolder = '/documents/api/create-folder',
@@ -31,7 +32,6 @@ export enum AppRoute {
     EuroOfficeScript = '/documents/euro-office-editor.js',
     Settings = '/settings',
     SettingsUsers = '/settings/users',
-    SettingsScript = '/settings/settings.js',
     Users = '/settings/api/users',
     AddUser = '/settings/api/add-user',
     SetUserRole = '/settings/api/set-user-role',
@@ -42,8 +42,11 @@ export enum AppRoute {
     Notice = '/about/notice',
 }
 
-/** The pages that the settings script renders. */
+/** The pages inside the settings page's tabs. */
 export type SettingsPageRoute = AppRoute.Settings | AppRoute.SettingsUsers;
+
+/** The pages that the app script renders, and moves between without reloading. */
+export type AppPageRoute = AppRoute.List | SettingsPageRoute;
 
 /** Who may reach a route. */
 export enum RouteAccess {

@@ -29,7 +29,9 @@ import {installRequestRouting, routeRequest, stripVersionPrefix} from './request
 import {ensureSecrets} from './secrets.js';
 import {
     buildCookieHeader,
+    buildFileRoute,
     buildRouteUrl,
+    ensureFileId,
     fetchText,
     logIn,
     logInAlice,
@@ -106,7 +108,12 @@ async function postCallback({
             route: AppRoute.Callback,
             search: {
                 name,
-                fileId: fileId || (await testServer.fileRecords.ensureId(name)),
+                fileId:
+                    fileId ||
+                    (await ensureFileId({
+                        testServer,
+                        name,
+                    })),
             },
         }),
         {
@@ -335,13 +342,14 @@ describe(routeRequest.name, () => {
     });
     it('sends a browser without a session to the login page', async () => {
         await withTestServer(async (testServer) => {
+            const route = await buildFileRoute({
+                testServer,
+                name: 'doc.docx',
+            });
             const response = await fetch(
                 buildRouteUrl({
                     testServer,
-                    route: AppRoute.Edit,
-                    search: {
-                        name: 'doc.docx',
-                    },
+                    route,
                 }),
                 {
                     redirect: 'manual',
@@ -358,7 +366,7 @@ describe(routeRequest.name, () => {
                 },
                 {
                     status: HttpStatus.Found,
-                    location: `/login?next=${encodeURIComponent('/documents/edit?name=doc.docx')}`,
+                    location: `/login?next=${encodeURIComponent(route)}`,
                 },
             );
         });
@@ -603,7 +611,7 @@ describe(routeRequest.name, () => {
                     '/\\example.com',
                     '/.//example.com',
                     'http://example.com/',
-                    '/documents/edit?name=doc.docx',
+                    '/documents?folder=taxes',
                 ].map(async (next) => {
                     const response = await logIn({
                         testServer,
@@ -620,7 +628,7 @@ describe(routeRequest.name, () => {
                 AppRoute.List,
                 AppRoute.List,
                 AppRoute.List,
-                '/documents/edit?name=doc.docx',
+                '/documents?folder=taxes',
             ]);
         });
     });
@@ -775,10 +783,10 @@ describe(routeRequest.name, () => {
                     await fetch(
                         buildRouteUrl({
                             testServer,
-                            route: AppRoute.Edit,
-                            search: {
+                            route: await buildFileRoute({
+                                testServer,
                                 name: 'doc.docx',
-                            },
+                            }),
                         }),
                         {
                             headers: {
@@ -880,7 +888,10 @@ describe(routeRequest.name, () => {
             }
 
             await postLibrary(AppRoute.CreateDocument, bobHeaders);
-            const bobFileId = await testServer.fileRecords.ensureId('plan.docx');
+            const bobFileId = await ensureFileId({
+                testServer,
+                name: 'plan.docx',
+            });
             const ownSave = await save(['bob'], bobFileId);
             assert.strictEquals(
                 await postLibrary(AppRoute.Trash, bobHeaders),
@@ -889,7 +900,10 @@ describe(routeRequest.name, () => {
             const trashedSave = await postSave(['bob'], bobFileId);
             const isTrashedFileBack = existsSync(filePath);
             await postLibrary(AppRoute.CreateDocument, aliceHeaders);
-            const aliceFileId = await testServer.fileRecords.ensureId('plan.docx');
+            const aliceFileId = await ensureFileId({
+                testServer,
+                name: 'plan.docx',
+            });
 
             assert.deepEquals(
                 {
@@ -947,10 +961,10 @@ describe(routeRequest.name, () => {
             await fetch(
                 buildRouteUrl({
                     testServer,
-                    route: AppRoute.Edit,
-                    search: {
+                    route: await buildFileRoute({
+                        testServer,
                         name: 'doc.docx',
-                    },
+                    }),
                 }),
                 {
                     headers: await logInAlice(testServer),
@@ -993,7 +1007,10 @@ describe(routeRequest.name, () => {
                 },
                 {
                     session: {
-                        fileId: await testServer.fileRecords.ensureId('doc.docx'),
+                        fileId: await ensureFileId({
+                            testServer,
+                            name: 'doc.docx',
+                        }),
                         key: assertWrap.isDefined(key),
                         hasEditor: true,
                         userNames: editing.users,
@@ -1032,10 +1049,10 @@ describe(routeRequest.name, () => {
                 return await fetchText({
                     testServer,
                     headers,
-                    route: AppRoute.Edit,
-                    search: {
+                    route: await buildFileRoute({
+                        testServer,
                         name,
-                    },
+                    }),
                 });
             }
 
@@ -1112,10 +1129,10 @@ describe(routeRequest.name, () => {
                             await fetchText({
                                 testServer,
                                 headers,
-                                route: AppRoute.Edit,
-                                search: {
+                                route: await buildFileRoute({
+                                    testServer,
                                     name,
-                                },
+                                }),
                             })
                         ).body;
                     },
@@ -1179,10 +1196,10 @@ describe(routeRequest.name, () => {
                 await fetch(
                     buildRouteUrl({
                         testServer,
-                        route: AppRoute.Edit,
-                        search: {
+                        route: await buildFileRoute({
+                            testServer,
                             name,
-                        },
+                        }),
                     }),
                     {
                         headers: {

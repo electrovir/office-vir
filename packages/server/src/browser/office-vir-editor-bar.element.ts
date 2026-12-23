@@ -378,7 +378,7 @@ export const OfficeVirEditorBar = defineElement<{
                     ? html`
                           <span
                               data-test-id="view-only"
-                              ${tooltip('You can only edit files that you created.')}
+                              ${tooltip('You can only edit files that you own.')}
                           >
                               View only
                           </span>

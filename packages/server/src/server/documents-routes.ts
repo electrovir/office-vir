@@ -10,6 +10,7 @@ import {pipeline} from 'node:stream/promises';
 import {assertWrapValidShape, defineShape, optionalShape} from 'object-shape-tester';
 import {limitByteSize} from 'update-vir';
 import {buildUrl, parseUrl} from 'url-vir';
+import {findDocumentId} from '../document-path.js';
 import {saveRefusals} from '../save-refusal.js';
 import {replaceFile} from '../util/replace-file.js';
 import {
@@ -22,12 +23,14 @@ import {
 import {
     type DocumentFormat,
     Editor,
+    findDocumentFormat,
     findFileExtension,
     maxDocumentSize,
 } from './document-formats.js';
 import {canModifyPath, findSaveRefusal} from './file-permissions.js';
 import {escapeHtml, sendHtml} from './html.js';
-import {readDocumentFromUrl, readStoredFileName} from './requested-paths.js';
+import {sendImage} from './image-routes.js';
+import {readDocumentFromUrl, readRequestedPath, readStoredFileName} from './requested-paths.js';
 import {buildDocumentUrl, sendJson, wrapFileErrors} from './route-helpers.js';
 
 /** The `status` of a Euro-Office save callback. */
@@ -98,7 +101,7 @@ const fileRequestShape = defineShape({
     url: '',
 });
 
-type DocumentRoute = AppRoute.Root | AppRoute.Edit | AppRoute.File | AppRoute.Callback;
+type DocumentRoute = AppRoute.Root | AppRoute.Document | AppRoute.File | AppRoute.Callback;
 
 type EditorPageParams<Format extends DocumentFormat> = Readonly<
     SelectFrom<
@@ -298,13 +301,31 @@ export const documentsRoutes = {
                 .end();
         },
     },
-    [AppRoute.Edit]: {
+    /** Opens a document in its editor, or shows an image, which has none. */
+    [AppRoute.Document]: {
         access: RouteAccess.Session,
         async handle({url, documentsDir, userName, userRole, fileRecords, ...context}) {
-            const {name, format} = await readDocumentFromUrl({
+            const fileId = findDocumentId(url.pathname);
+            const pathKey = fileId && (await fileRecords.findPathKey(fileId));
+            if (!pathKey) {
+                throw new RequestError({
+                    status: HttpStatus.NotFound,
+                    message: 'This file does not exist. It may have been moved to the trash.',
+                });
+            }
+            const name = await readRequestedPath({
                 documentsDir,
-                url,
+                rawPath: pathKey,
             });
+            const format = findDocumentFormat(name);
+            if (!format) {
+                await sendImage({
+                    ...context,
+                    documentsDir,
+                    rawPath: name,
+                });
+                return;
+            }
             await wrapFileErrors(name, () => access(join(documentsDir, name)));
             /** Each page takes the format of its own editor. */
             await (
@@ -316,7 +337,7 @@ export const documentsRoutes = {
             )({
                 ...context,
                 name,
-                fileId: await fileRecords.ensureId(name),
+                fileId,
                 userName,
                 isReadOnly: !(await canModifyPath({
                     path: name,

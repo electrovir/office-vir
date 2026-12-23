@@ -1,15 +1,27 @@
+// cspell:word recordset timestamptz
 import {assertWrap} from '@augment-vir/assert';
 import type {PGlite} from '@electric-sql/pglite';
 import {type PathKey, toPathKey} from '../util/path-key.js';
 import {createDatabaseQuery} from './database-query.js';
 
+const fileColumns = 'path, id, user_name, created_at';
+
+/** What {@link fileColumns} selects. */
+type FileRow = {
+    path: PathKey;
+    id: string;
+    user_name: string;
+    created_at: Date;
+};
+
 /**
- * Remembers, in `database`, the id of each document, image, and folder, and which user created it.
- * The id stays with a file when it moves, and a file that later takes its name gets another one, so
- * an editor that opened the old file can't save over the new one.
+ * Remembers, in `database`, the id of each document, image, and folder, when it was created, and
+ * which user owns it: whoever created it, until it is given to someone else. The id stays with a
+ * file when it moves, and a file that later takes its name gets another one, so an editor that
+ * opened the old file can't save over the new one.
  *
- * An entry that was put in the documents folder some other way has no known creator, and no record
- * until an editor opens it.
+ * A document or image that was put in the documents folder some other way has no record until the
+ * library lists it, and a folder that was put there that way never gets one.
  *
  * Every letter case of a path has the one record, so paths are stored as {@link toPathKey} gives
  * them.
@@ -23,6 +35,7 @@ export async function createFileRecords(database: PGlite) {
         [
             'CREATE SCHEMA IF NOT EXISTS office_vir',
             'CREATE TABLE IF NOT EXISTS office_vir.files (path text PRIMARY KEY, id uuid NOT NULL DEFAULT gen_random_uuid(), user_name text)',
+            'ALTER TABLE office_vir.files ADD COLUMN IF NOT EXISTS created_at timestamptz',
         ].join(';'),
     );
 
@@ -36,15 +49,19 @@ export async function createFileRecords(database: PGlite) {
 
     return {
         forget,
-        /** Records that `userName` just created `path`, as a new file even if the name was in use. */
+        /**
+         * Records that `userName` just created `path`, as a new file even if the name was in use,
+         * and gives its id.
+         */
         async record({path, userName}: Readonly<{path: string; userName: string}>) {
-            await query(
-                'INSERT INTO office_vir.files (path, user_name) VALUES ($1, $2) ON CONFLICT (path) DO UPDATE SET id = EXCLUDED.id, user_name = EXCLUDED.user_name',
+            const [row] = await query<{id: string}>(
+                'INSERT INTO office_vir.files (path, user_name, created_at) VALUES ($1, $2, now()) ON CONFLICT (path) DO UPDATE SET id = EXCLUDED.id, user_name = EXCLUDED.user_name, created_at = EXCLUDED.created_at RETURNING id',
                 [
                     toPathKey(path),
                     userName,
                 ],
             );
+            return assertWrap.isDefined(row).id;
         },
         /** Carries the records of `from`, and of everything inside it, over to its new path. */
         async move({from, to}: Readonly<{from: string; to: string}>) {
@@ -64,14 +81,15 @@ export async function createFileRecords(database: PGlite) {
                 ],
             );
         },
-        /** Leaves everything `userName` created with no known creator. */
-        async forgetUser(userName: string) {
-            await query('UPDATE office_vir.files SET user_name = NULL WHERE user_name = $1', [
-                userName,
+        /** Makes `to` the owner of everything that `from` owns. */
+        async changeOwner({from, to}: Readonly<{from: string; to: string}>) {
+            await query('UPDATE office_vir.files SET user_name = $2 WHERE user_name = $1', [
+                from,
+                to,
             ]);
         },
-        /** The {@link toPathKey key} of each path that `userName` created. */
-        async listPathKeysCreatedBy(userName: string) {
+        /** The {@link toPathKey key} of each path that `userName` owns. */
+        async listPathKeysOwnedBy(userName: string) {
             return (
                 await query<{path: PathKey}>(
                     'SELECT path FROM office_vir.files WHERE user_name = $1 ORDER BY path',
@@ -81,16 +99,68 @@ export async function createFileRecords(database: PGlite) {
                 )
             ).map((row) => row.path);
         },
-        /** The id of the file at `path`, which gets one if it has none yet. */
-        async ensureId(path: string) {
-            const [row] = await query<{id: string}>(
-                /** `DO NOTHING` would return no row for a file that already has an id. */
-                'INSERT INTO office_vir.files (path) VALUES ($1) ON CONFLICT (path) DO UPDATE SET path = EXCLUDED.path RETURNING id',
+        /**
+         * The record of each of `files`, in the same order. A file with no record yet gets one,
+         * with its `createdAt` and with `defaultOwnerName` as its owner. That date has to be kept
+         * here, because every save replaces the file on disk with a new one.
+         */
+        async ensureRecords({
+            files,
+            defaultOwnerName,
+        }: Readonly<{
+            files: ReadonlyArray<Readonly<{path: string; createdAt: Date}>>;
+            defaultOwnerName: string;
+        }>) {
+            const existing = await query<FileRow>(
+                `SELECT ${fileColumns} FROM office_vir.files WHERE created_at IS NOT NULL AND user_name IS NOT NULL`,
+            );
+            const existingKeys = new Set(existing.map(({path}) => path));
+            const unrecorded = files
+                .map(({path, createdAt}) => {
+                    return {
+                        path: toPathKey(path),
+                        created_at: createdAt,
+                    };
+                })
+                .filter(({path}) => !existingKeys.has(path));
+            const added = unrecorded.length
+                ? await query<FileRow>(
+                      `INSERT INTO office_vir.files AS files (path, created_at, user_name) SELECT path, created_at, $2 FROM json_to_recordset($1::json) AS unrecorded (path text, created_at timestamptz) ON CONFLICT (path) DO UPDATE SET created_at = COALESCE(files.created_at, EXCLUDED.created_at), user_name = COALESCE(files.user_name, EXCLUDED.user_name) RETURNING ${fileColumns}`,
+                      [
+                          JSON.stringify(unrecorded),
+                          defaultOwnerName,
+                      ],
+                  )
+                : [];
+            const rowsByPath = new Map(
                 [
-                    toPathKey(path),
+                    ...existing,
+                    ...added,
+                ].map((row) => {
+                    return [
+                        row.path,
+                        row,
+                    ];
+                }),
+            );
+            return files.map(({path}) => {
+                const row = assertWrap.isDefined(rowsByPath.get(toPathKey(path)));
+                return {
+                    id: row.id,
+                    ownerName: row.user_name,
+                    createdAt: row.created_at,
+                };
+            });
+        },
+        /** The {@link toPathKey key} of the path that the file with this id is at. */
+        async findPathKey(id: string) {
+            const [row] = await query<{path: PathKey}>(
+                'SELECT path FROM office_vir.files WHERE id = $1',
+                [
+                    id,
                 ],
             );
-            return assertWrap.isDefined(row).id;
+            return row?.path;
         },
         async findId(path: string) {
             const [row] = await query<{id: string}>(

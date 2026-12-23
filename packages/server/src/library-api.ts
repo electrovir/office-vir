@@ -10,9 +10,17 @@ export const libraryShape = defineShape({
     ],
     documents: [
         {
+            /** Stays the same when the file is renamed or moved. */
+            id: '',
             name: '',
+            size: {
+                bytes: 0,
+            },
+            /** Milliseconds since the Unix epoch. */
+            createdAt: 0,
             /** Milliseconds since the Unix epoch. */
             modifiedAt: 0,
+            ownerName: '',
             /** Who has it open in an editor right now. */
             userNames: [
                 '',
@@ -25,9 +33,16 @@ export const libraryShape = defineShape({
     ],
 });
 
+export type Library = typeof libraryShape.runtimeType;
+
 /** The body of the routes that act on one document or folder. */
 export const pathRequestShape = defineShape({
     name: '',
+});
+
+/** What `AppRoute.CreateDocument` answers. */
+export const createdDocumentShape = defineShape({
+    id: '',
 });
 
 /** The body of `AppRoute.Move`, which renames a document or folder, moves it, or both. */
