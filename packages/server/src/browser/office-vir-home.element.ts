@@ -126,6 +126,13 @@ type Selection = {
     folder: string;
 };
 
+/** A document, image, or folder that the user is dragging to another folder. */
+type Move = {
+    path: string;
+    /** The folder it would move to if dropped now, where `''` is the documents folder itself. */
+    folder: string | undefined;
+};
+
 type Dialog = {
     type: DialogType;
     /** What the user typed or picked. */
@@ -142,6 +149,24 @@ type Dialog = {
 /** The extension a renamed document or image keeps. A folder's name has none, even with a dot. */
 function findRenameSuffix({path, isFolder}: Readonly<Dialog>) {
     return isFolder ? '' : extractExtension(assertWrap.isDefined(path)).extension;
+}
+
+/** Whether the document, image, or folder `path` can move into `folder`. */
+function canMoveInto({path, folder}: Readonly<{path: string; folder: string}>) {
+    return (
+        !isPathWithin({
+            path: folder,
+            parent: path,
+        }) && !hasReservedCharacter(folder)
+    );
+}
+
+/** Where the document, image, or folder `path` ends up once it moves into `folder`. */
+function findPathInFolder({path, folder}: Readonly<{path: string; folder: string}>) {
+    return joinPath({
+        folder,
+        name: findBaseName(path),
+    });
 }
 
 /** Opens a document or image in a new tab, or in this one when the browser blocks the new one. */
@@ -208,7 +233,13 @@ const dialogs: Readonly<
             hasNameInput: boolean;
             /** The extension the name input shows after the typed name. */
             findSuffix?: (dialog: Readonly<Dialog>) => string | undefined;
-            submit: (params: Readonly<{dialog: Dialog; folder: string}>) => Promise<void>;
+            submit: (
+                params: Readonly<{
+                    dialog: Dialog;
+                    folder: string;
+                    moveEntry: (params: Readonly<{from: string; to: string}>) => Promise<void>;
+                }>,
+            ) => Promise<void>;
         }
     >
 > = {
@@ -262,9 +293,9 @@ const dialogs: Readonly<
         findSuffix(dialog) {
             return findRenameSuffix(dialog) || undefined;
         },
-        async submit({dialog}) {
+        async submit({dialog, moveEntry}) {
             const path = assertWrap.isDefined(dialog.path);
-            await postJson(AppRoute.Move, {
+            await moveEntry({
                 from: path,
                 to: joinPath({
                     folder: findParentFolder(path),
@@ -280,13 +311,13 @@ const dialogs: Readonly<
         submitLabel: 'Move',
         submitColor: ViraColorVariant.Info,
         hasNameInput: false,
-        async submit({dialog}) {
+        async submit({dialog, moveEntry}) {
             const path = assertWrap.isDefined(dialog.path);
-            await postJson(AppRoute.Move, {
+            await moveEntry({
                 from: path,
-                to: joinPath({
+                to: findPathInFolder({
+                    path,
                     folder: dialog.value,
-                    name: findBaseName(path),
                 }),
             });
         },
@@ -611,6 +642,11 @@ export const OfficeVirHome = defineElement<{
             }
         }
 
+        .drop-target {
+            outline: 2px dashed var(--accent);
+            outline-offset: -2px;
+        }
+
         .empty {
             padding: 32px;
             text-align: center;
@@ -635,7 +671,8 @@ export const OfficeVirHome = defineElement<{
             selection: undefined satisfies Selection | undefined as Selection | undefined,
             error: '',
             dialog: undefined satisfies Dialog | undefined as Dialog | undefined,
-            isDragging: false,
+            isDraggingFiles: false,
+            move: undefined satisfies Move | undefined as Move | undefined,
             isBusy: false,
             removeListeners: undefined satisfies (() => void) | undefined as
                 | (() => void)
@@ -657,7 +694,7 @@ export const OfficeVirHome = defineElement<{
         /** Keeps who is editing each document current. */
         const intervalId = globalThis.setInterval(
             () => {
-                if (!globalThis.document.hidden && !state.dialog) {
+                if (!globalThis.document.hidden && !state.dialog && !state.move) {
                     void refresh();
                 }
             },
@@ -712,6 +749,21 @@ export const OfficeVirHome = defineElement<{
                 search: '',
                 selection: undefined,
             });
+        }
+        /** Moves or renames a document, image, or folder, following the open folder if it moves too. */
+        async function moveEntry({from, to}: Readonly<{from: string; to: string}>) {
+            await postJson(AppRoute.Move, {
+                from,
+                to,
+            });
+            if (
+                isPathWithin({
+                    path: openFolder,
+                    parent: from,
+                })
+            ) {
+                goToFolder(`${to}${openFolder.slice(from.length)}`);
+            }
         }
         function openDialog(dialog: Dialog) {
             updateState({
@@ -768,6 +820,7 @@ export const OfficeVirHome = defineElement<{
                 await dialogs[dialog.type].submit({
                     dialog,
                     folder: openFolder,
+                    moveEntry,
                 });
                 updateState({
                     dialog: undefined,
@@ -782,6 +835,8 @@ export const OfficeVirHome = defineElement<{
                 path: requestedFolder,
                 paths: state.library?.folders || [],
             }) || requestedFolder;
+        /** The folder that the list shows and takes drops for. Search results mix many folders. */
+        const listFolder = state.search ? nothing : openFolder;
         const entries = state.library
             ? findEntries({
                   library: state.library,
@@ -823,6 +878,12 @@ export const OfficeVirHome = defineElement<{
                 >
                     <div
                         class="context-menu-content"
+                        data-drop-folder=${findEntryDropFolder({
+                            path,
+                            storedFile,
+                        })}
+                        draggable=${!isReadOnly}
+                        ${listen('dragstart', (event) => startMove(event, path))}
                         slot=${ViraMenuTrigger.slotNames['vira-menu-trigger-trigger']}
                     >
                         ${content}
@@ -896,6 +957,111 @@ export const OfficeVirHome = defineElement<{
             `;
         }
 
+        function startMove(event: Readonly<DragEvent>, path: string) {
+            /** Unlike `listen`, this still runs if a reload removes the dragged item from the list. */
+            assertWrap
+                .instanceOf(event.currentTarget, HTMLElement)
+                .addEventListener('dragend', endDrag, {
+                    once: true,
+                });
+            if (event.dataTransfer) {
+                event.dataTransfer.effectAllowed = 'move';
+                /** Older versions of Firefox only start a drag that carries data. */
+                event.dataTransfer.setData('text/plain', findBaseName(path));
+            }
+            updateState({
+                move: {
+                    path,
+                    folder: undefined,
+                },
+            });
+        }
+
+        /** The folder that dropping the dragged entry here moves it to, if it can move there. */
+        function findMoveFolder(event: Readonly<DragEvent>) {
+            const folder = assertWrap
+                .instanceOf(event.target, Element)
+                .closest<HTMLElement>('[data-drop-folder]')?.dataset.dropFolder;
+            return state.move &&
+                !state.isBusy &&
+                folder != undefined &&
+                folder !== findParentFolder(state.move.path) &&
+                canMoveInto({
+                    path: state.move.path,
+                    folder,
+                })
+                ? folder
+                : undefined;
+        }
+
+        function dragOver(event: Readonly<DragEvent>) {
+            if (state.move) {
+                const folder = findMoveFolder(event);
+                if (folder != undefined) {
+                    event.preventDefault();
+                }
+                if (folder !== state.move.folder) {
+                    updateState({
+                        move: {
+                            ...state.move,
+                            folder,
+                        },
+                    });
+                }
+            }
+        }
+
+        function leaveDropFolder() {
+            updateState({
+                isDraggingFiles: false,
+                move: state.move && {
+                    ...state.move,
+                    folder: undefined,
+                },
+            });
+        }
+
+        function endDrag() {
+            updateState({
+                isDraggingFiles: false,
+                move: undefined,
+            });
+        }
+
+        async function dropMove(event: Readonly<DragEvent>) {
+            event.preventDefault();
+            const path = state.move?.path;
+            const folder = findMoveFolder(event);
+            endDrag();
+            if (path && folder != undefined) {
+                await runAction(async () => {
+                    await moveEntry({
+                        from: path,
+                        to: findPathInFolder({
+                            path,
+                            folder,
+                        }),
+                    });
+                });
+            }
+        }
+
+        /** Dropping on a file moves into its folder, except among search results. */
+        function findEntryDropFolder({path, storedFile}: Readonly<Entry>) {
+            if (!storedFile) {
+                return path;
+            }
+            return state.search ? nothing : findParentFolder(path);
+        }
+
+        function findDropClass(folder: string | typeof nothing) {
+            return state.move?.folder === folder ? 'drop-target' : '';
+        }
+
+        function findEntryDropClass({path, storedFile}: Readonly<Entry>) {
+            return storedFile ? '' : findDropClass(path);
+        }
+
         /**
          * Browsers count clicks by where they land, so the second click of a double click can land
          * on an entry that just took the first one's place. Only a first click counts.
@@ -963,14 +1129,17 @@ export const OfficeVirHome = defineElement<{
         }
 
         function renderColumn({
+            folder,
             entries,
             selected,
         }: Readonly<{
+            /** The folder the column lists, or `nothing` for search results. */
+            folder: string | typeof nothing;
             entries: ReadonlyArray<Readonly<Entry>>;
             selected: string | undefined;
         }>) {
             return html`
-                <div class="column">
+                <div class="column ${findDropClass(folder)}" data-drop-folder=${folder}>
                     ${entries.length
                         ? entries.map((entry) => {
                               return renderWithContextMenu({
@@ -980,7 +1149,7 @@ export const OfficeVirHome = defineElement<{
                                           class="column-item ${entry.path === selected ||
                                           isSelected(entry)
                                               ? 'selected'
-                                              : ''}"
+                                              : ''} ${findEntryDropClass(entry)}"
                                           data-test-id=${findEntryTestId(entry)}
                                       >
                                           <button
@@ -1032,7 +1201,9 @@ export const OfficeVirHome = defineElement<{
                         entry,
                         content: html`
                             <div
-                                class="row ${isSelected(entry) ? 'selected' : ''}"
+                                class="row ${isSelected(entry)
+                                    ? 'selected'
+                                    : ''} ${findEntryDropClass(entry)}"
                                 data-test-id=${findEntryTestId(entry)}
                                 style=${css`
                                     padding-left: ${depth * 20 + 8}px;
@@ -1129,7 +1300,9 @@ export const OfficeVirHome = defineElement<{
                                 entry,
                                 content: html`
                                     <div
-                                        class="tile ${isSelected(entry) ? 'selected' : ''}"
+                                        class="tile ${isSelected(entry)
+                                            ? 'selected'
+                                            : ''} ${findEntryDropClass(entry)}"
                                         data-test-id=${findEntryTestId(entry)}
                                     >
                                         <button
@@ -1164,6 +1337,7 @@ export const OfficeVirHome = defineElement<{
                     return html`
                         <div class="columns">
                             ${renderColumn({
+                                folder: nothing,
                                 entries,
                                 selected: undefined,
                             })}
@@ -1180,6 +1354,7 @@ export const OfficeVirHome = defineElement<{
                     <div class="columns">
                         ${levels.map((level, index) => {
                             return renderColumn({
+                                folder: level,
                                 entries: findEntries({
                                     library,
                                     folder: level,
@@ -1218,13 +1393,11 @@ export const OfficeVirHome = defineElement<{
                 ...(state.library?.folders || [])
                     .filter((folder) => {
                         return (
-                            !(
-                                dialog.path &&
-                                isPathWithin({
-                                    path: folder,
-                                    parent: dialog.path,
-                                })
-                            ) && !hasReservedCharacter(folder)
+                            !dialog.path ||
+                            canMoveInto({
+                                path: dialog.path,
+                                folder,
+                            })
                         );
                     })
                     .toSorted(),
@@ -1372,8 +1545,17 @@ export const OfficeVirHome = defineElement<{
                     </a>
                 </div>
             </header>
-            <nav class="breadcrumbs" aria-label="Folder">
+            <nav
+                class="breadcrumbs"
+                aria-label="Folder"
+                ${listen('dragover', dragOver)}
+                ${listen('dragleave', leaveDropFolder)}
+                ${listen('drop', dropMove)}
+            >
                 <button
+                    class=${findDropClass('')}
+                    data-drop-folder=""
+                    data-test-id="root-folder"
                     aria-current=${!folderPaths.length}
                     ${listen('click', () => goToFolder(''))}
                 >
@@ -1388,6 +1570,8 @@ export const OfficeVirHome = defineElement<{
                             icon: LucideChevronRightIcon,
                         })}></${ViraIcon}>
                         <button
+                            class=${findDropClass(folderPath)}
+                            data-drop-folder=${folderPath}
                             aria-current=${index === folderPaths.length - 1}
                             ${listen('click', () => {
                                 goToFolder(folderPath);
@@ -1526,27 +1710,38 @@ export const OfficeVirHome = defineElement<{
             <div
                 class="browser"
                 ${listen('dragover', (event) => {
+                    if (state.move) {
+                        dragOver(event);
+                        return;
+                    }
                     event.preventDefault();
-                    if (!state.isDragging) {
+                    if (!state.isDraggingFiles) {
                         updateState({
-                            isDragging: true,
+                            isDraggingFiles: true,
                         });
                     }
                 })}
-                ${listen('dragleave', () => {
-                    updateState({
-                        isDragging: false,
-                    });
-                })}
+                ${listen('dragleave', leaveDropFolder)}
                 ${listen('drop', async (event) => {
+                    if (state.move) {
+                        await dropMove(event);
+                        return;
+                    }
                     event.preventDefault();
                     updateState({
-                        isDragging: false,
+                        isDraggingFiles: false,
                     });
                     await upload([...(event.dataTransfer?.files || [])]);
                 })}
             >
-                <div class="list ${state.isDragging ? 'dragging' : ''}">${renderList()}</div>
+                <div
+                    class="list ${state.isDraggingFiles ? 'dragging' : ''} ${findDropClass(
+                        listFolder,
+                    )}"
+                    data-drop-folder=${listFolder}
+                >
+                    ${renderList()}
+                </div>
                 <${OfficeVirFileDetails.assign({
                     file: selectedFile,
                 })}></${OfficeVirFileDetails}>

@@ -2,9 +2,9 @@
 import {assert, assertWrap, waitUntil} from '@augment-vir/assert';
 import {awaitedBlockingMap, createArray, HttpMethod} from '@augment-vir/common';
 import {describe, it} from '@augment-vir/test';
-import {mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
+import {mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
+import {chromium, type Locator} from 'playwright';
 import {parseUrl} from 'url-vir';
 import {writeUpdate} from 'y-protocols/sync.js';
 import {Doc, encodeStateAsUpdate} from 'yjs';
@@ -614,6 +614,188 @@ describe('document dashboard', () => {
             }
         });
     });
+    it('moves dragged files and folders into and out of folders in every view', async () => {
+        await withTestServer(async (testServer) => {
+            await mkdir(join(testServer.documentsDir, 'outer', 'inner'), {
+                recursive: true,
+            });
+            await mkdir(join(testServer.documentsDir, 'other'));
+            await writeFile(join(testServer.documentsDir, 'notes.md'), 'some notes');
+            const browser = await chromium.launch();
+            try {
+                const page = await browser.newPage({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                });
+                const moves: string[] = [];
+                page.on('request', (request) => {
+                    if (request.url().endsWith(AppRoute.Move)) {
+                        moves.push(request.postData() || '');
+                    }
+                });
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.List,
+                    }),
+                );
+                function findRow(name: string) {
+                    return page.locator('[data-test-id=folder-row], [data-test-id=document-row]', {
+                        hasText: name,
+                    });
+                }
+                /** Gives every entry once the server has moved `name`. */
+                async function dragAndRead(name: string, target: Locator) {
+                    await Promise.all([
+                        page.waitForResponse((response) => response.url().endsWith(AppRoute.Move)),
+                        findRow(name).dragTo(target),
+                    ]);
+                    return (
+                        await readdir(testServer.documentsDir, {
+                            recursive: true,
+                        })
+                    ).toSorted();
+                }
+                await page.locator('[data-test-id=view-icons]').click();
+                const intoFolder = await dragAndRead('notes', findRow('outer'));
+                await findRow('notes').waitFor({
+                    state: 'detached',
+                });
+                await findRow('outer').click();
+                const outOfFolder = await dragAndRead(
+                    'notes',
+                    page.locator('[data-test-id=root-folder]'),
+                );
+                await page.locator('[data-test-id=root-folder]').click();
+
+                await page.locator('[data-test-id=view-list]').click();
+                await page.locator('[data-test-id=expand-folder]').last().click();
+                /** Neither can move there, so only the drag after them may send a request. */
+                await findRow('outer').dragTo(findRow('inner'));
+                await findRow('inner').dragTo(findRow('outer'));
+                const ontoNestedFolder = await dragAndRead('notes', findRow('inner'));
+
+                await page.locator('[data-test-id=view-columns]').click();
+                await findRow('outer').click();
+                /** The open folder moves, so the page follows it. */
+                const openFolderMoved = await dragAndRead('outer', findRow('other'));
+                await page.waitForURL((url) => {
+                    return url.searchParams.get('folder') === 'other/outer';
+                });
+                await findRow('inner').waitFor();
+                assert.deepEquals(
+                    {
+                        intoFolder,
+                        outOfFolder,
+                        ontoNestedFolder,
+                        openFolderMoved,
+                        moveCount: moves.length,
+                        errors: await page.locator('[role=alert]').count(),
+                    },
+                    {
+                        intoFolder: [
+                            'other',
+                            'outer',
+                            'outer/inner',
+                            'outer/notes.md',
+                        ],
+                        outOfFolder: [
+                            'notes.md',
+                            'other',
+                            'outer',
+                            'outer/inner',
+                        ],
+                        ontoNestedFolder: [
+                            'other',
+                            'outer',
+                            'outer/inner',
+                            'outer/inner/notes.md',
+                        ],
+                        openFolderMoved: [
+                            'other',
+                            'other/outer',
+                            'other/outer/inner',
+                            'other/outer/inner/notes.md',
+                        ],
+                        moveCount: 4,
+                        errors: 0,
+                    },
+                );
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+    it('uploads a dropped file after a reload removed an item in the middle of its drag', async () => {
+        await withTestServer(async (testServer) => {
+            await mkdir(join(testServer.documentsDir, 'outer'));
+            await writeFile(join(testServer.documentsDir, 'notes.md'), 'some notes');
+            const browser = await chromium.launch();
+            try {
+                const page = await browser.newPage({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                });
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.List,
+                    }),
+                );
+                const folder = page.locator('[data-test-id=folder-row]');
+                const file = page.locator('[data-test-id=document-row]');
+                /** The list stops reloading during a drag, so this one has to be on its way already. */
+                const heldReload = Promise.withResolvers<void>();
+                await file.waitFor();
+                await page.route(`**${AppRoute.Library}`, async (route) => {
+                    await heldReload.promise;
+                    await route.continue();
+                });
+                await page.waitForRequest((request) => request.url().endsWith(AppRoute.Library));
+                await file.hover();
+                await page.mouse.down();
+                /** The first move only starts the drag. */
+                await folder.hover();
+                await folder.hover();
+                await page.locator('.drop-target').waitFor();
+                await rm(join(testServer.documentsDir, 'notes.md'));
+                heldReload.resolve();
+                await file.waitFor({
+                    state: 'detached',
+                });
+                await page.locator('.ribbon').hover();
+                const outlinedOutside = await page.locator('.drop-target').count();
+                await page.mouse.up();
+
+                await folder.evaluate((element) => {
+                    const dataTransfer = new DataTransfer();
+                    dataTransfer.items.add(new File(['dropped'], 'dropped.md'));
+                    element.dispatchEvent(
+                        new DragEvent('drop', {
+                            bubbles: true,
+                            composed: true,
+                            cancelable: true,
+                            dataTransfer,
+                        }),
+                    );
+                });
+                await file.waitFor();
+                assert.deepEquals(
+                    {
+                        outlinedOutside,
+                        entries: (await readdir(testServer.documentsDir)).toSorted(),
+                    },
+                    {
+                        outlinedOutside: 0,
+                        entries: [
+                            'dropped.md',
+                            'outer',
+                        ],
+                    },
+                );
+            } finally {
+                await browser.close();
+            }
+        });
+    });
     it('selects all of a Markdown file from the keyboard, even one that is view only', async () => {
         await withTestServer(async (testServer) => {
             await writeFile(join(testServer.documentsDir, 'shared.md'), '');
@@ -720,6 +902,17 @@ describe('document dashboard', () => {
                     }),
                 );
                 await page.locator('[data-test-id=view-list]').click();
+                async function isDraggable(name: string) {
+                    return await page
+                        .locator('[data-test-id=document-row]', {
+                            hasText: name,
+                        })
+                        .evaluate((row) => !!row.closest('[draggable=true]'));
+                }
+                const draggable = {
+                    shared: await isDraggable('shared'),
+                    own: await isDraggable('own'),
+                };
                 async function countDialogsAfterRename(name: string) {
                     const row = page.locator('[data-test-id=document-row]', {
                         hasText: name,
@@ -751,6 +944,7 @@ describe('document dashboard', () => {
 
                 assert.deepEquals(
                     {
+                        draggable,
                         sharedDialogs,
                         ownDialogs,
                         isEditable: await page
@@ -759,6 +953,10 @@ describe('document dashboard', () => {
                         imageButtons: await page.locator('[data-test-id=insert-image]').count(),
                     },
                     {
+                        draggable: {
+                            shared: false,
+                            own: true,
+                        },
                         sharedDialogs: 0,
                         ownDialogs: 1,
                         isEditable: 'false',

@@ -90,6 +90,7 @@ export default {
 -   Click a file to see its details, such as its size, owner, and dates.
 -   Double-click a file to open it in a new tab. Open the same file in another account to collaborate.
 -   In list view, click a folder's arrow to expand it or double-click the folder to enter it.
+-   Drag a file or folder onto another folder to move it. To move it out, drag it onto a folder in the path above the list.
 -   Right-click a file to download, rename, move, or trash it. Close open documents before moving them.
 -   In Markdown, use **Preview** to see the rendered text beside the editor and **PDF** to download a copy.
 
