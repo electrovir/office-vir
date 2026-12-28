@@ -368,6 +368,159 @@ describe('document dashboard', () => {
             }
         });
     });
+    it('creates a folder in the column that was right clicked', async () => {
+        await withTestServer(async (testServer) => {
+            await mkdir(join(testServer.documentsDir, 'drafts'));
+            const browser = await chromium.launch();
+            try {
+                const page = await browser.newPage({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                });
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.List,
+                    }),
+                );
+                await page.locator('[data-test-id=view-columns]').click();
+                await page.locator('[data-test-id=folder-row] .row-name').click();
+                await page.waitForURL('**?folder=drafts');
+                await page.locator('[data-test-id=new-menu]').first().click({
+                    button: 'right',
+                });
+                await page.locator('[data-test-id=new-menu-folder]:visible').click();
+                await page.locator('[data-test-id=dialog-name] input').fill('archive');
+                await page.locator('[data-test-id=dialog-submit]').click();
+                await page
+                    .locator('[data-test-id=folder-row]', {
+                        hasText: 'archive',
+                    })
+                    .waitFor();
+
+                assert.deepEquals(
+                    {
+                        documents: (await readdir(testServer.documentsDir)).toSorted(),
+                        drafts: await readdir(join(testServer.documentsDir, 'drafts')),
+                    },
+                    {
+                        documents: [
+                            'archive',
+                            'drafts',
+                        ],
+                        drafts: [],
+                    },
+                );
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+    it('creates a document in the folder whose New menu was used', async () => {
+        await withTestServer(async (testServer) => {
+            await mkdir(join(testServer.documentsDir, 'drafts'));
+            const browser = await chromium.launch();
+            try {
+                const context = await browser.newContext({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                });
+                await context.routeWebSocket('**/*', () => {});
+                const page = await context.newPage();
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.List,
+                    }),
+                );
+                await page.locator('[data-test-id=view-columns]').click();
+                await page.locator('[data-test-id=folder-row] .row-name').click();
+                await page.waitForURL('**?folder=drafts');
+
+                await page.locator('[data-test-id=new-menu]').first().click({
+                    button: 'right',
+                });
+                await page.locator('[data-test-id=new-menu-md]:visible').click();
+                await page.locator('[data-test-id=dialog-name] input').fill('top');
+                await Promise.all([
+                    context.waitForEvent('page'),
+                    page.locator('[data-test-id=dialog-submit]').click(),
+                ]);
+
+                await page.locator('[data-test-id=new]').click();
+                await page.locator('[data-test-id=create-md]').click();
+                await page.locator('[data-test-id=dialog-name] input').fill('nested');
+                await Promise.all([
+                    context.waitForEvent('page'),
+                    page.locator('[data-test-id=dialog-submit]').click(),
+                ]);
+
+                assert.deepEquals(
+                    {
+                        documents: (await readdir(testServer.documentsDir)).toSorted(),
+                        drafts: await readdir(join(testServer.documentsDir, 'drafts')),
+                    },
+                    {
+                        documents: [
+                            'drafts',
+                            'top.md',
+                        ],
+                        drafts: [
+                            'nested.md',
+                        ],
+                    },
+                );
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+
+    it('opens the New menu from the background of every view but not from an entry', async () => {
+        await withTestServer(async (testServer) => {
+            await mkdir(join(testServer.documentsDir, 'drafts'));
+            const browser = await chromium.launch();
+            try {
+                const page = await browser.newPage({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                });
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.List,
+                    }),
+                );
+
+                /** Fails by timing out when the New menu does not open. */
+                async function openNewMenu() {
+                    await page.locator('[data-test-id=new-menu]').click({
+                        button: 'right',
+                    });
+                    await page.locator('[data-test-id=new-menu-folder]:visible').waitFor();
+                    await page.keyboard.press('Escape');
+                }
+
+                await openNewMenu();
+                await page.locator('[data-test-id=view-icons]').click();
+                await openNewMenu();
+                await page.locator('[data-test-id=folder-row] .tile-open').dblclick();
+                await page.waitForURL('**?folder=drafts');
+                await openNewMenu();
+                await page.locator('[data-test-id=view-list]').click();
+                await page.goBack();
+                await page.locator('[data-test-id=folder-row] .row-name').click({
+                    button: 'right',
+                });
+                await page.locator('[data-test-id=rename]:visible').waitFor();
+
+                assert.strictEquals(
+                    await page.locator('[data-test-id=new-menu-folder]:visible').count(),
+                    0,
+                );
+            } finally {
+                await browser.close();
+            }
+        });
+    });
+
     it('searches every folder, creates a folder, and renames and trashes a document', async () => {
         await withTestServer(async (testServer) => {
             await mkdir(join(testServer.documentsDir, 'drafts'));

@@ -135,12 +135,12 @@ type Move = {
 
 type Dialog = {
     type: DialogType;
+    /** The document, image, or folder the dialog acts on, or the folder it creates in. */
+    path: string;
     /** What the user typed or picked. */
     value: string;
 } & PartialWithUndefined<{
-    /** The document, image, or folder the dialog acts on. */
-    path: string;
-    /** Whether `path` is a folder, whose name has no extension to keep. */
+    /** Whether the renamed `path` is a folder, whose name has no extension to keep. */
     isFolder: boolean;
     /** The extension of the document the dialog creates. */
     extension: DocumentExtension;
@@ -148,7 +148,7 @@ type Dialog = {
 
 /** The extension a renamed document or image keeps. A folder's name has none, even with a dot. */
 function findRenameSuffix({path, isFolder}: Readonly<Dialog>) {
-    return isFolder ? '' : extractExtension(assertWrap.isDefined(path)).extension;
+    return isFolder ? '' : extractExtension(path).extension;
 }
 
 /** Whether the document, image, or folder `path` can move into `folder`. */
@@ -236,7 +236,6 @@ const dialogs: Readonly<
             submit: (
                 params: Readonly<{
                     dialog: Dialog;
-                    folder: string;
                     moveEntry: (
                         params: Readonly<typeof moveRequestShape.runtimeType>,
                     ) => Promise<void>;
@@ -255,10 +254,10 @@ const dialogs: Readonly<
         findSuffix({extension}) {
             return extension;
         },
-        async submit({dialog, folder}) {
+        async submit({dialog}) {
             const extension = assertWrap.isDefined(dialog.extension);
             const name = joinPath({
-                folder,
+                folder: dialog.path,
                 name: dialog.value.endsWith(extension)
                     ? dialog.value
                     : `${dialog.value}${extension}`,
@@ -276,10 +275,10 @@ const dialogs: Readonly<
         submitLabel: 'Create',
         submitColor: ViraColorVariant.Info,
         hasNameInput: true,
-        async submit({dialog, folder}) {
+        async submit({dialog}) {
             await postJson(AppRoute.CreateFolder, {
                 name: joinPath({
-                    folder,
+                    folder: dialog.path,
                     name: dialog.value,
                 }),
             });
@@ -287,7 +286,7 @@ const dialogs: Readonly<
     },
     [DialogType.Rename]: {
         title({path}) {
-            return `Rename ${findBaseName(assertWrap.isDefined(path))}`;
+            return `Rename ${findBaseName(path)}`;
         },
         submitLabel: 'Rename',
         submitColor: ViraColorVariant.Info,
@@ -296,11 +295,10 @@ const dialogs: Readonly<
             return findRenameSuffix(dialog) || undefined;
         },
         async submit({dialog, moveEntry}) {
-            const path = assertWrap.isDefined(dialog.path);
             await moveEntry({
-                from: path,
+                from: dialog.path,
                 to: joinPath({
-                    folder: findParentFolder(path),
+                    folder: findParentFolder(dialog.path),
                     name: `${dialog.value}${findRenameSuffix(dialog)}`,
                 }),
             });
@@ -308,17 +306,16 @@ const dialogs: Readonly<
     },
     [DialogType.Move]: {
         title({path}) {
-            return `Move ${findBaseName(assertWrap.isDefined(path))}`;
+            return `Move ${findBaseName(path)}`;
         },
         submitLabel: 'Move',
         submitColor: ViraColorVariant.Info,
         hasNameInput: false,
         async submit({dialog, moveEntry}) {
-            const path = assertWrap.isDefined(dialog.path);
             await moveEntry({
-                from: path,
+                from: dialog.path,
                 to: findPathInFolder({
-                    path,
+                    path: dialog.path,
                     folder: dialog.value,
                 }),
             });
@@ -326,14 +323,14 @@ const dialogs: Readonly<
     },
     [DialogType.Trash]: {
         title({path}) {
-            return `Move ${findBaseName(assertWrap.isDefined(path))} to the trash?`;
+            return `Move ${findBaseName(path)} to the trash?`;
         },
         submitLabel: 'Move to trash',
         submitColor: ViraColorVariant.Danger,
         hasNameInput: false,
         async submit({dialog}) {
             await postJson(AppRoute.Trash, {
-                name: assertWrap.isDefined(dialog.path),
+                name: dialog.path,
             });
         },
     },
@@ -540,13 +537,40 @@ export const OfficeVirHome = defineElement<{
 
         .icon-grid {
             display: grid;
+            flex-grow: 1;
             grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+            align-content: start;
             gap: 8px;
             padding: 8px;
         }
 
         .context-menu {
             display: flex;
+        }
+
+        .new-menu-area {
+            position: relative;
+            /** Keeps the New menu's negative z-index above this element's own background. */
+            isolation: isolate;
+            padding-bottom: 32px;
+            pointer-events: none;
+
+            & > .context-menu,
+            & > .new-menu {
+                pointer-events: auto;
+            }
+        }
+
+        .new-menu {
+            position: absolute;
+            inset: 0;
+            z-index: -1;
+        }
+
+        .list-area {
+            display: flex;
+            flex-direction: column;
+            flex-grow: 1;
         }
 
         .context-menu-content {
@@ -821,7 +845,6 @@ export const OfficeVirHome = defineElement<{
             await runAction(async () => {
                 await dialogs[dialog.type].submit({
                     dialog,
-                    folder: openFolder,
                     moveEntry,
                 });
                 updateState({
@@ -955,6 +978,74 @@ export const OfficeVirHome = defineElement<{
                     >
                         Move to trash
                     </${ViraMenuItem}>
+                </${ViraMenuTrigger}>
+            `;
+        }
+
+        /** A New menu item that creates a document of `extension`, or a folder without one. */
+        function renderCreateItem({
+            folder,
+            extension,
+            label,
+            testIdPrefix,
+        }: Readonly<
+            {
+                folder: string;
+                label: string;
+                testIdPrefix: string;
+            } & PartialWithUndefined<{
+                extension: DocumentExtension;
+            }>
+        >) {
+            return html`
+                <${ViraMenuItem.assign({
+                    iconOverride: extension ? documentTypes[extension].icon : LucideFolderPlusIcon,
+                })}
+                    data-test-id="${testIdPrefix}-${extension ? extension.slice(1) : 'folder'}"
+                    ${listen(ViraMenuItem.events.activate, () => {
+                        openDialog({
+                            type: extension ? DialogType.CreateDocument : DialogType.CreateFolder,
+                            extension,
+                            path: folder,
+                            value: '',
+                        });
+                    })}
+                >
+                    ${label}
+                </${ViraMenuItem}>
+            `;
+        }
+
+        /**
+         * Covers the background of a `new-menu-area` element so that right clicking it opens the
+         * New menu for `folder`. It sits behind the entries rather than around them because each
+         * entry has its own context menu, and both would open from one right click.
+         */
+        function renderNewMenu(folder: string) {
+            return html`
+                <${ViraMenuTrigger.assign({
+                    trigger: PopoverTrigger.ContextMenu,
+                    popoverAnchor: PopoverAnchor.Mouse,
+                    useInsideFocus: true,
+                })}
+                    class="new-menu"
+                    data-test-id="new-menu"
+                >
+                    <div slot=${ViraMenuTrigger.slotNames['vira-menu-trigger-trigger']}></div>
+                    ${renderCreateItem({
+                        folder,
+                        label: 'New folder',
+                        testIdPrefix: 'new-menu',
+                    })}
+                    <div class="menu-divider"></div>
+                    ${getEnumValues(DocumentExtension).map((extension) => {
+                        return renderCreateItem({
+                            folder,
+                            extension,
+                            label: `New ${documentTypes[extension].label.toLowerCase()}`,
+                            testIdPrefix: 'new-menu',
+                        });
+                    })}
                 </${ViraMenuTrigger}>
             `;
         }
@@ -1141,7 +1232,11 @@ export const OfficeVirHome = defineElement<{
             selected: string | undefined;
         }>) {
             return html`
-                <div class="column ${findDropClass(folder)}" data-drop-folder=${folder}>
+                <div
+                    class="column new-menu-area ${findDropClass(folder)}"
+                    data-drop-folder=${folder}
+                >
+                    ${renderNewMenu(folder === nothing ? openFolder : folder)}
                     ${entries.length
                         ? entries.map((entry) => {
                               return renderWithContextMenu({
@@ -1290,13 +1385,21 @@ export const OfficeVirHome = defineElement<{
             });
         }
 
+        /** The space right of the last column, which creates in the open folder. */
+        function renderColumnsEnd() {
+            return html`
+                <div class="list-area new-menu-area">${renderNewMenu(openFolder)}</div>
+            `;
+        }
+
         const viewRenderers: Record<
             ViewType,
             (entries: ReadonlyArray<Readonly<Entry>>) => HtmlInterpolation
         > = {
             [ViewType.Icons](entries) {
                 return html`
-                    <div class="icon-grid">
+                    <div class="icon-grid new-menu-area">
+                        ${renderNewMenu(openFolder)}
                         ${entries.map((entry) => {
                             return renderWithContextMenu({
                                 entry,
@@ -1329,10 +1432,15 @@ export const OfficeVirHome = defineElement<{
                 `;
             },
             [ViewType.List](entries) {
-                return renderListRows({
-                    entries,
-                    depth: 0,
-                });
+                return html`
+                    <div class="list-area new-menu-area">
+                        ${renderNewMenu(openFolder)}
+                        ${renderListRows({
+                            entries,
+                            depth: 0,
+                        })}
+                    </div>
+                `;
             },
             [ViewType.Columns](entries) {
                 if (state.search || !state.library) {
@@ -1343,6 +1451,7 @@ export const OfficeVirHome = defineElement<{
                                 entries,
                                 selected: undefined,
                             })}
+                            ${renderColumnsEnd()}
                         </div>
                     `;
                 }
@@ -1365,6 +1474,7 @@ export const OfficeVirHome = defineElement<{
                                 selected: levels[index + 1],
                             });
                         })}
+                        ${renderColumnsEnd()}
                     </div>
                 `;
             },
@@ -1380,11 +1490,14 @@ export const OfficeVirHome = defineElement<{
             const isEmpty = !entries.length && (state.view !== ViewType.Columns || !!state.search);
             return isEmpty
                 ? html`
-                      <p class="empty">
-                          ${state.search
-                              ? 'Nothing matches that search.'
-                              : 'This folder is empty. Create a document, or drop files here to upload them.'}
-                      </p>
+                      <div class="list-area new-menu-area">
+                          ${renderNewMenu(openFolder)}
+                          <p class="empty">
+                              ${state.search
+                                  ? 'Nothing matches that search.'
+                                  : 'This folder is empty. Create a document, or drop files here to upload them.'}
+                          </p>
+                      </div>
                   `
                 : viewRenderers[state.view](entries);
         }
@@ -1599,37 +1712,19 @@ export const OfficeVirHome = defineElement<{
                         })}></${ViraIcon}>
                     </button>
                     ${getEnumValues(DocumentExtension).map((extension) => {
-                        return html`
-                            <${ViraMenuItem.assign({
-                                iconOverride: documentTypes[extension].icon,
-                            })}
-                                data-test-id="create-${extension.slice(1)}"
-                                ${listen(ViraMenuItem.events.activate, () => {
-                                    openDialog({
-                                        type: DialogType.CreateDocument,
-                                        extension,
-                                        value: '',
-                                    });
-                                })}
-                            >
-                                ${documentTypes[extension].label}
-                            </${ViraMenuItem}>
-                        `;
+                        return renderCreateItem({
+                            folder: openFolder,
+                            extension,
+                            label: documentTypes[extension].label,
+                            testIdPrefix: 'create',
+                        });
                     })}
                     <div class="menu-divider"></div>
-                    <${ViraMenuItem.assign({
-                        iconOverride: LucideFolderPlusIcon,
+                    ${renderCreateItem({
+                        folder: openFolder,
+                        label: 'Folder',
+                        testIdPrefix: 'create',
                     })}
-                        data-test-id="create-folder"
-                        ${listen(ViraMenuItem.events.activate, () => {
-                            openDialog({
-                                type: DialogType.CreateFolder,
-                                value: '',
-                            });
-                        })}
-                    >
-                        Folder
-                    </${ViraMenuItem}>
                 </${ViraMenuTrigger}>
                 <button
                     ?disabled=${state.isBusy}
