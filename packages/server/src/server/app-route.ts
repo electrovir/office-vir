@@ -28,6 +28,8 @@ export enum AppRoute {
     Move = '/documents/api/move',
     Trash = '/documents/api/trash',
     Image = '/documents/image',
+    /** A picture of a Euro-Office document's first page, for the file details pane. */
+    Thumbnail = '/documents/thumbnail',
     RemoteImage = '/documents/remote-image',
     ImageInsert = '/documents/api/image-insert',
     EuroOfficeScript = '/documents/euro-office-editor.js',

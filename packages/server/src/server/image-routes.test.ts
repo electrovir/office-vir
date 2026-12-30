@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {type imageInsertShape} from '../library-api.js';
 import {AppRoute} from './app-route.js';
 import {DocServiceSecret, ensureSecrets} from './secrets.js';
-import {buildRouteUrl, logInAlice, withTestServer} from './test-server.mock.js';
+import {buildRouteUrl, ensureFileId, logInAlice, withTestServer} from './test-server.mock.js';
 
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
 
@@ -196,6 +196,30 @@ describe('imageRoutes', () => {
                     document: HttpStatus.BadRequest,
                 },
             );
+        });
+    });
+    it('draws no thumbnail of a markdown document', async () => {
+        await withTestServer(async (testServer) => {
+            await writeFile(join(testServer.documentsDir, 'notes.md'), '# Notes\n');
+            await ensureFileId({
+                testServer,
+                name: 'notes.md',
+            });
+
+            const response = await fetch(
+                buildRouteUrl({
+                    testServer,
+                    route: AppRoute.Thumbnail,
+                    search: {
+                        name: 'notes.md',
+                    },
+                }),
+                {
+                    headers: await logInAlice(testServer),
+                },
+            );
+
+            assert.strictEquals(response.status, HttpStatus.NotFound);
         });
     });
 });

@@ -1,13 +1,12 @@
 import {css, defineElement, html, nothing} from 'element-vir';
 import {buildDocumentPath} from '../document-path.js';
 import {type Library} from '../library-api.js';
-import {AppRoute} from '../server/app-route.js';
-import {findImageContentType} from '../server/document-formats.js';
 import {formatByteSize} from '../util/format-byte-size.js';
-import {type Entry, getEntryType, renderEntryIcon} from './entry-icon.js';
+import {type Entry, getEntryType} from './entry-icon.js';
 import {formatTime} from './format-time.js';
-import {buildRoute, findBaseName, findParentFolder, formatFolderLabel} from './library-client.js';
+import {findBaseName, findParentFolder, formatFolderLabel} from './library-client.js';
 import {panelStyles} from './office-styles.js';
+import {OfficeVirEntryPreview} from './office-vir-entry-preview.element.js';
 
 /** Everything known about one document or image, like Finder's preview pane. */
 export const OfficeVirFileDetails = defineElement<{
@@ -32,21 +31,9 @@ export const OfficeVirFileDetails = defineElement<{
             opacity: 0.7;
         }
 
-        .preview {
-            display: flex;
-            justify-content: center;
-
-            & img {
-                max-width: 100%;
-                max-height: 200px;
-                object-fit: contain;
-                border-radius: 4px;
-            }
-
-            & .entry-icon {
-                width: 72px;
-                height: 72px;
-            }
+        ${OfficeVirEntryPreview} {
+            --entry-preview-size: 200px;
+            --entry-preview-icon-size: 72px;
         }
 
         h2 {
@@ -123,18 +110,9 @@ export const OfficeVirFileDetails = defineElement<{
             },
         ];
         return html`
-            <div class="preview">
-                ${findImageContentType(file.name)
-                    ? html`
-                          <img
-                              alt=""
-                              src=${buildRoute(AppRoute.Image, {
-                                  name: file.name,
-                              })}
-                          />
-                      `
-                    : renderEntryIcon(entry)}
-            </div>
+            <${OfficeVirEntryPreview.assign({
+                entry,
+            })}></${OfficeVirEntryPreview}>
             <h2>${findBaseName(file.name)}</h2>
             <dl data-test-id="file-details">
                 ${details.map(({label, value}) => {

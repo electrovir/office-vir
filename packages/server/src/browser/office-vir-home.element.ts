@@ -75,6 +75,7 @@ import {
     uploadFile,
 } from './library-client.js';
 import {dialogStyles, errorStyles, officeStyles, panelStyles} from './office-styles.js';
+import {OfficeVirEntryPreview} from './office-vir-entry-preview.element.js';
 import {OfficeVirFileDetails} from './office-vir-file-details.element.js';
 
 /** The extensions of every file the documents folder takes. */
@@ -612,9 +613,11 @@ export const OfficeVirHome = defineElement<{
             height: 16px;
         }
 
-        .tile-open .entry-icon {
-            width: 48px;
-            height: 48px;
+        .tile-open ${OfficeVirEntryPreview} {
+            width: 100%;
+            height: 96px;
+            --entry-preview-size: 96px;
+            --entry-preview-icon-size: 48px;
         }
 
         .tile-name {
@@ -1420,7 +1423,9 @@ export const OfficeVirHome = defineElement<{
                                             })}
                                             ${listen('dblclick', () => openSelectedFile(entry))}
                                         >
-                                            ${renderEntryIcon(entry)}
+                                            <${OfficeVirEntryPreview.assign({
+                                                entry,
+                                            })}></${OfficeVirEntryPreview}>
                                             <span class="tile-name">${renderEntryName(entry)}</span>
                                             ${renderEditors(entry)}
                                         </button>
