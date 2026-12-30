@@ -46,6 +46,9 @@ export enum AppRoute {
     About = '/about',
     License = '/about/license',
     Notice = '/about/notice',
+    /** The web app manifest, which lets browsers install the app with its icon. */
+    Manifest = '/manifest.webmanifest',
+    AppIcon = '/app-icon.png',
 }
 
 /** Who may reach a route. */

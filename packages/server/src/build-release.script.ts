@@ -35,10 +35,10 @@ import {
     appScriptSourcePaths,
     BrowserScript,
     buildBrowserBundleName,
+    buildIconFilePath,
     buildLegalFilePath,
     documentTemplatesDir,
-    faviconFileName,
-    faviconPath,
+    IconFile,
     LegalFile,
     packageDir,
     releaseAssetsDir,
@@ -145,7 +145,11 @@ async function buildApp(dir: string) {
             );
         }),
     );
-    await cp(faviconPath, join(dir, faviconFileName));
+    await Promise.all(
+        getEnumValues(IconFile).map(async (iconFile) => {
+            await cp(buildIconFilePath(iconFile), join(dir, iconFile));
+        }),
+    );
     await writeFile(join(dir, 'THIRD-PARTY-LICENSES.txt'), await readThirdPartyLicenses());
     await cp(
         assertWrap.isDefined(

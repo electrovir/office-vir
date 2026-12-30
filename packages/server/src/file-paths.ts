@@ -38,13 +38,20 @@ export function buildLegalFilePath(legalFile: LegalFile) {
     return join(globalThis.isOfficeVirRelease ? import.meta.dirname : packageDir, legalFile);
 }
 
-export const faviconFileName = 'favicon.svg';
+/** The app's icons, shared with the landing page. */
+export enum IconFile {
+    Favicon = 'favicon.svg',
+    /** A PNG with a background, because Safari's Add to Dock and iOS home screens ignore SVG icons. */
+    AppIcon = 'app-icon.png',
+}
 
-/** The landing page's icon, which a release keeps beside its bundled scripts. */
-export const faviconPath = join(
-    globalThis.isOfficeVirRelease ? import.meta.dirname : resolve(packageDir, '../../landing'),
-    faviconFileName,
-);
+/** A release keeps each {@link IconFile} beside its bundled scripts. */
+export function buildIconFilePath(iconFile: IconFile) {
+    return join(
+        globalThis.isOfficeVirRelease ? import.meta.dirname : resolve(packageDir, '../../landing'),
+        iconFile,
+    );
+}
 
 export const generateFontsSourcePath = join(packageDir, 'src', 'generate-fonts.cpp');
 

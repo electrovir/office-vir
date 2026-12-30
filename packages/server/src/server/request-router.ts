@@ -20,6 +20,7 @@ import {vendorRootDir} from '../file-paths.js';
 import {markdownSocketPath} from '../markdown-socket-route.js';
 import {userRoles} from '../user-role.js';
 import {aboutRoutes} from './about-routes.js';
+import {appIconRoutes} from './app-icon-routes.js';
 import {appPageRoutes} from './app-page-routes.js';
 import {
     type AccessGrant,
@@ -53,6 +54,7 @@ const appRoutes = {
     ...browserScriptRoutes,
     ...settingsRoutes,
     ...aboutRoutes,
+    ...appIconRoutes,
 } as const satisfies Record<AppRoute, RouteDefinition>;
 
 /**
