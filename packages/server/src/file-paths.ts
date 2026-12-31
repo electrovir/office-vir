@@ -38,7 +38,7 @@ export function buildLegalFilePath(legalFile: LegalFile) {
     return join(globalThis.isOfficeVirRelease ? import.meta.dirname : packageDir, legalFile);
 }
 
-/** The app's icons, shared with the landing page. */
+/** The app's icons, kept in the landing page's folder. */
 export enum IconFile {
     Favicon = 'favicon.svg',
     /** A PNG with a background, because Safari's Add to Dock and iOS home screens ignore SVG icons. */
