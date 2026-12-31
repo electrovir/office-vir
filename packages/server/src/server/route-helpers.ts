@@ -11,7 +11,7 @@ import {buffer} from 'node:stream/consumers';
 import {checkValidShape, type Shape} from 'object-shape-tester';
 import {hasErrorCode} from 'office-vir';
 import {limitByteSize} from 'update-vir';
-import {buildUrl, UrlEncoding} from 'url-vir';
+import {buildUrl, parseUrl, UrlEncoding} from 'url-vir';
 import {type AppRoute, RequestError} from './app-route.js';
 
 /**
@@ -124,4 +124,25 @@ export function buildDocumentUrl({
             encoding: UrlEncoding.Encode,
         },
     ).href;
+}
+
+/**
+ * Fetches a file that DocService links. DocService links its files on whichever host and protocol
+ * it was reached on, but serves them from this same process, so only the path and query are kept.
+ */
+export async function fetchDocServiceFile({
+    fileUrl,
+    internalOrigin,
+    signal,
+}: Readonly<{fileUrl: string; internalOrigin: string; signal: AbortSignal}>) {
+    const url = parseUrl(fileUrl);
+    return await fetch(
+        buildUrl(internalOrigin, {
+            pathname: url.pathname,
+            search: url.search,
+        }).href,
+        {
+            signal,
+        },
+    );
 }

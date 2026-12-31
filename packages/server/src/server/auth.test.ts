@@ -96,6 +96,74 @@ describe(createAuthClient.name, () => {
         }
     });
 
+    it('carries an https session onto its plain http requests to itself', async () => {
+        const dataDir = await mkdtemp(join(tmpdir(), 'office-vir-auth-'));
+        const tlsSocket = new TLSSocket(new Socket());
+        const plainSocket = new Socket();
+        try {
+            const authClient = await createAuthClient({
+                secrets: await ensureSecrets(dataDir),
+                dataDir,
+            });
+            await saveUser({
+                dataDir,
+                userName: 'alice',
+                password: 'family-test',
+            });
+            const loginHeaders = await authClient.logIn({
+                request: {
+                    headers: {
+                        host: 'localhost',
+                    },
+                    socket: tlsSocket,
+                },
+                userName: 'alice',
+                password: 'family-test',
+            });
+            const cookie = authClient.buildInternalCookie({
+                headers: {
+                    host: 'localhost',
+                    cookie: assertWrap
+                        .isDefined(loginHeaders?.['set-cookie'], 'The login failed.')
+                        .map((setCookie) => assertWrap.isDefined(setCookie.split(';')[0]))
+                        .join('; '),
+                },
+                socket: tlsSocket,
+            });
+
+            assert.deepEquals(
+                [
+                    await authClient.findSessionUser({
+                        headers: {
+                            host: 'localhost',
+                            cookie,
+                        },
+                        socket: plainSocket,
+                    }),
+                    authClient.buildInternalCookie({
+                        headers: {
+                            host: 'localhost',
+                        },
+                        socket: tlsSocket,
+                    }),
+                ],
+                [
+                    {
+                        userName: 'alice',
+                        userRole: UserRole.Admin,
+                    },
+                    '',
+                ],
+            );
+        } finally {
+            tlsSocket.destroy();
+            plainSocket.destroy();
+            await rm(dataDir, {
+                recursive: true,
+                force: true,
+            });
+        }
+    });
     it('signs the editor config with the inbox secret DocService checks it with', async () => {
         const {serviceSecrets, authClient} = await createTestAuth();
         const editorConfig = {

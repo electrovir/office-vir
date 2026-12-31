@@ -6,7 +6,7 @@ import {stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pipeline} from 'node:stream/promises';
 import {checkValidShape, defineShape} from 'object-shape-tester';
-import {buildUrl, parseUrl} from 'url-vir';
+import {buildUrl} from 'url-vir';
 import {imageInsertRequestShape, type imageInsertShape} from '../library-api.js';
 import {
     AppRoute,
@@ -15,12 +15,13 @@ import {
     type RouteContext,
     type RouteDefinition,
 } from './app-route.js';
-import {Editor, findFileExtension, ImageContentType} from './document-formats.js';
+import {findFileExtension, hasPageThumbnail, ImageContentType} from './document-formats.js';
 import {readRemoteImage} from './remote-images.js';
 import {readDocumentFromUrl, readImage} from './requested-paths.js';
 import {
     assertFile,
     buildDocumentUrl,
+    fetchDocServiceFile,
     readJsonRequest,
     sendJson,
     wrapFileErrors,
@@ -147,7 +148,7 @@ export const imageRoutes = {
                 url,
             });
             const fileId = await fileRecords.findId(name);
-            if (format.editor !== Editor.EuroOffice || !fileId) {
+            if (!hasPageThumbnail[format.editor] || !fileId) {
                 throw new RequestError({
                     status: HttpStatus.NotFound,
                     message: `${name} has no thumbnail.`,
@@ -195,7 +196,7 @@ export const imageRoutes = {
                     headers: {
                         accept: 'application/json',
                         'content-type': 'application/json',
-                        cookie: request.headers.cookie || '',
+                        cookie: authClient.buildInternalCookie(request),
                     },
                     body: JSON.stringify({
                         ...conversion,
@@ -213,17 +214,11 @@ export const imageRoutes = {
                     message: `Drawing a thumbnail of ${name} failed.`,
                 });
             }
-            /** DocService links the result on the host it was reached on, which is this process. */
-            const thumbnailUrl = parseUrl(converted.fileUrl);
-            const thumbnail = await fetch(
-                buildUrl(internalOrigin, {
-                    pathname: thumbnailUrl.pathname,
-                    search: thumbnailUrl.search,
-                }).href,
-                {
-                    signal: timeout,
-                },
-            );
+            const thumbnail = await fetchDocServiceFile({
+                fileUrl: converted.fileUrl,
+                internalOrigin,
+                signal: timeout,
+            });
             if (!thumbnail.ok || !thumbnail.body) {
                 throw new RequestError({
                     status: HttpStatus.BadGateway,

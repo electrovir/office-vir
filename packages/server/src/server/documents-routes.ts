@@ -9,7 +9,6 @@ import {buffer} from 'node:stream/consumers';
 import {pipeline} from 'node:stream/promises';
 import {assertWrapValidShape, defineShape, optionalShape} from 'object-shape-tester';
 import {limitByteSize} from 'update-vir';
-import {buildUrl, parseUrl} from 'url-vir';
 import {findDocumentId} from '../document-path.js';
 import {saveRefusals} from '../save-refusal.js';
 import {replaceFile} from '../util/replace-file.js';
@@ -31,7 +30,7 @@ import {canModifyPath, findSaveRefusal} from './file-permissions.js';
 import {escapeHtml, sendHtml} from './html.js';
 import {sendImage} from './image-routes.js';
 import {readDocumentFromUrl, readRequestedPath, readStoredFileName} from './requested-paths.js';
-import {buildDocumentUrl, sendJson, wrapFileErrors} from './route-helpers.js';
+import {buildDocumentUrl, fetchDocServiceFile, sendJson, wrapFileErrors} from './route-helpers.js';
 
 /** The `status` of a Euro-Office save callback. */
 enum DocumentStatus {
@@ -252,29 +251,20 @@ async function downloadSavedDocument({
     savedUrl,
     internalOrigin,
 }: Readonly<{name: string; savedUrl: string; internalOrigin: string}>) {
-    /**
-     * DocService links the saved document on whichever host and protocol the editor reached it on,
-     * but serves it from this same process, so only its path and query are kept.
-     */
-    const savedFileUrl = parseUrl(savedUrl);
-    const download = await fetch(
-        buildUrl(internalOrigin, {
-            pathname: savedFileUrl.pathname,
-            search: savedFileUrl.search,
-        }).href,
-        {
-            signal: AbortSignal.timeout(
-                convertDuration(
-                    {
-                        minutes: 2,
-                    },
-                    {
-                        milliseconds: true,
-                    },
-                ).milliseconds,
-            ),
-        },
-    );
+    const download = await fetchDocServiceFile({
+        fileUrl: savedUrl,
+        internalOrigin,
+        signal: AbortSignal.timeout(
+            convertDuration(
+                {
+                    minutes: 2,
+                },
+                {
+                    milliseconds: true,
+                },
+            ).milliseconds,
+        ),
+    });
     if (!download.ok || !download.body) {
         throw new Error(`Downloading the saved ${name} failed with ${download.status}.`);
     }

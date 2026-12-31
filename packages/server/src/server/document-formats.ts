@@ -8,6 +8,12 @@ export enum Editor {
     Markdown = 'markdown',
 }
 
+/** Whether DocService can draw a picture of the first page of the documents that `Editor` opens. */
+export const hasPageThumbnail: Readonly<Record<Editor, boolean>> = {
+    [Editor.EuroOffice]: true,
+    [Editor.Markdown]: false,
+};
+
 /** Euro-Office's `documentType`: which of its editors opens a document. */
 export enum EuroOfficeEditorType {
     Word = 'word',

@@ -8,6 +8,8 @@ import {
     generateSuccessfulLoginHeaders,
     insecureExtractUserIdFromCookieAlone,
     parseJwtKeys,
+    readCookieValue,
+    resolveCookieName,
 } from 'auth-vir';
 import type {AnyDuration} from 'date-vir';
 import {jwtVerify, SignJWT} from 'jose';
@@ -158,6 +160,26 @@ export async function createAuthClient({
                       sessionStartedAt: session.sessionStartedAt ?? 0,
                   })
                 : undefined;
+        },
+        /**
+         * The `cookie` header that carries `request`'s session on this server's own requests to
+         * itself, which are plain http even when the browser reached it over https. The session
+         * cookie's name depends on which of those it arrived on.
+         */
+        buildInternalCookie(request: SessionRequest) {
+            const session = readCookieValue({
+                rawCookie: request.headers.cookie || '',
+                resolvedCookieName: resolveCookieName({
+                    cookieName: AuthCookie.Auth,
+                    isDev: !isHttpsRequest(request),
+                }),
+            });
+            return session
+                ? `${resolveCookieName({
+                      cookieName: AuthCookie.Auth,
+                      isDev: true,
+                  })}=${session}`
+                : '';
         },
         /**
          * The token DocService requires on what a browser hands it: the config that opens the

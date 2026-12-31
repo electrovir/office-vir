@@ -1,13 +1,18 @@
 import {css, defineElement, html, listen} from 'element-vir';
 import {type Library} from '../library-api.js';
 import {AppRoute} from '../server/app-route.js';
-import {Editor, findDocumentFormat, findImageContentType} from '../server/document-formats.js';
+import {
+    findDocumentFormat,
+    findImageContentType,
+    hasPageThumbnail,
+} from '../server/document-formats.js';
 import {type Entry, renderEntryIcon} from './entry-icon.js';
 import {buildRoute} from './library-client.js';
 
 /** Where the picture of `file` loads from, or `undefined` when it has none. */
 function findPreview({name, modifiedAt}: Readonly<Library['documents'][number]>) {
-    if (findDocumentFormat(name)?.editor === Editor.EuroOffice) {
+    const format = findDocumentFormat(name);
+    if (format && hasPageThumbnail[format.editor]) {
         /** The modified time makes the browser load the thumbnail again once the file changes. */
         return {
             url: buildRoute(AppRoute.Thumbnail, {
@@ -74,6 +79,7 @@ export const OfficeVirEntryPreview = defineElement<{
             ? html`
                   <img
                       alt=""
+                      draggable="false"
                       class=${preview.isPage ? 'page' : ''}
                       loading="lazy"
                       src=${preview.url}
