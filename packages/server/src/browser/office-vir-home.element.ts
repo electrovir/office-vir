@@ -28,7 +28,6 @@ import {
     LucideHouseIcon,
     LucideLayoutGridIcon,
     LucideListIcon,
-    LucideLogOutIcon,
     LucidePencilIcon,
     LucidePlusIcon,
     LucideSearchIcon,
@@ -77,6 +76,7 @@ import {
 import {dialogStyles, errorStyles, officeStyles, panelStyles} from './office-styles.js';
 import {OfficeVirEntryPreview} from './office-vir-entry-preview.element.js';
 import {OfficeVirFileDetails} from './office-vir-file-details.element.js';
+import {OfficeVirUserMenu} from './office-vir-user-menu.element.js';
 
 /** The extensions of every file the documents folder takes. */
 const storedExtensions = [
@@ -359,10 +359,6 @@ export const OfficeVirHome = defineElement<{
         }
 
         .top {
-            & a.user {
-                text-decoration: none;
-            }
-
             & h1 {
                 margin: 0;
                 font: inherit;
@@ -1647,22 +1643,9 @@ export const OfficeVirHome = defineElement<{
                 </div>
                 <h1 class="title">office-vir</h1>
                 <div class="users">
-                    <form method="post" action=${AppRoute.Logout}>
-                        <button aria-label="Log out" ${tooltip('Log out')}>
-                            <${ViraIcon.assign({
-                                icon: LucideLogOutIcon,
-                            })}></${ViraIcon}>
-                        </button>
-                    </form>
-                    <a
-                        class="user"
-                        href=${AppRoute.Settings}
-                        aria-label="Settings"
-                        data-test-id="account"
-                        ${tooltip(`${inputs.userName}: settings`)}
-                    >
-                        ${inputs.userName.slice(0, 1).toUpperCase()}
-                    </a>
+                    <${OfficeVirUserMenu.assign({
+                        userName: inputs.userName,
+                    })}></${OfficeVirUserMenu}>
                 </div>
             </header>
             <nav

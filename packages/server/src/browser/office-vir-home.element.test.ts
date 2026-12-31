@@ -1202,4 +1202,26 @@ describe('document dashboard', () => {
             }
         });
     });
+    it('logs out from the account menu', async () => {
+        await withTestServer(async (testServer) => {
+            const browser = await chromium.launch();
+            try {
+                const page = await browser.newPage({
+                    extraHTTPHeaders: await logInAlice(testServer),
+                });
+                await page.goto(
+                    buildRouteUrl({
+                        testServer,
+                        route: AppRoute.List,
+                    }),
+                );
+                await page.locator('[data-test-id=account]').click();
+                await page.locator('[data-test-id=log-out]').click();
+                await page.waitForURL((url) => url.pathname === AppRoute.Login);
+                assert.strictEquals(parseUrl(page.url()).pathname, AppRoute.Login);
+            } finally {
+                await browser.close();
+            }
+        });
+    });
 });

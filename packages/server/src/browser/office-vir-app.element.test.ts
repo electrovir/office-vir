@@ -44,6 +44,7 @@ describe('app pages', () => {
                 });
 
                 await page.locator('[data-test-id=account]').click();
+                await page.locator('[data-test-id=settings]').click();
                 await page.locator('[data-test-id=own-role]').waitFor();
                 const settings = await readPage();
                 await usersTab.click();

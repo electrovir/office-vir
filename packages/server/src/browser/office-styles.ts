@@ -2,6 +2,21 @@
 import {css} from 'element-vir';
 import {ViraIcon, viraTheme} from 'vira';
 
+/** A user's initial in a circle of their `--user-color`. */
+export const userAvatarStyles = css`
+    .user {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        color: white;
+        background-color: var(--user-color);
+        font-size: 10px;
+    }
+`;
+
 /** The colors and sizes are Euro-Office's light and dark theme values. */
 export const officeStyles = css`
     :host {
@@ -145,28 +160,12 @@ export const officeStyles = css`
     .users {
         justify-content: flex-end;
         gap: 4px;
-        & .user:last-child {
+        & > :last-child {
             margin-right: 14px;
         }
     }
 
-    .user:only-of-type {
-        background-color: light-dark(#444, #eaeaea);
-        color: light-dark(white, #222);
-        color-scheme: light dark;
-    }
-
-    .user {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 20px;
-        height: 20px;
-        border-radius: 50%;
-        color: white;
-        background-color: var(--user-color);
-        font-size: 10px;
-    }
+    ${userAvatarStyles}
 `;
 
 /** The look of a card on the page's background, for use inside a rule. */

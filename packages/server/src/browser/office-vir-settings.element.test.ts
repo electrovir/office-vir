@@ -24,6 +24,7 @@ describe('settings page', () => {
                     }),
                 );
                 await page.locator('[data-test-id=account]').click();
+                await page.locator('[data-test-id=settings]').click();
                 await page
                     .locator('[data-test-id=settings-tab]', {
                         hasText: 'Users',
@@ -158,6 +159,7 @@ describe('settings page', () => {
                     }),
                 );
                 await page.locator('[data-test-id=account]').click();
+                await page.locator('[data-test-id=settings]').click();
                 const role = await page.locator('[data-test-id=own-role]').innerText();
                 const tabs = await page.locator('[data-test-id=settings-tab]').allInnerTexts();
                 await page.locator('[data-test-id=about]').click();

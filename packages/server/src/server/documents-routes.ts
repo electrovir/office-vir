@@ -224,7 +224,7 @@ async function sendEuroOfficeEditorPage({
             '<script src="/web-apps/apps/api/documents/api.js"></script>',
             `<script type="module" src="${AppRoute.EuroOfficeScript}"></script>`,
         ].join(''),
-        body: `<div id="editor" data-name="${escapeHtml(name)}" data-config="${escapeHtml(JSON.stringify(signedConfig))}"></div>`,
+        body: `<div id="editor" data-name="${escapeHtml(name)}" data-user="${escapeHtml(userName)}" data-config="${escapeHtml(JSON.stringify(signedConfig))}"></div>`,
     });
 }
 

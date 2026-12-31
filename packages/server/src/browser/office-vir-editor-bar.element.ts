@@ -30,6 +30,7 @@ import {
 } from 'vira';
 import {AppRoute} from '../server/app-route.js';
 import {officeStyles} from './office-styles.js';
+import {OfficeVirUserMenu} from './office-vir-user-menu.element.js';
 
 /** A cursor color per user that stays the same on every screen. */
 export function pickUserColor(userName: string) {
@@ -53,6 +54,8 @@ enum RibbonTab {
  */
 export const OfficeVirEditorBar = defineElement<{
     fileName: string;
+    /** The signed in user, who is also in `userNames`. */
+    userName: string;
     userNames: ReadonlyArray<string>;
     isPreviewOpen: boolean;
     canUndo: boolean;
@@ -386,6 +389,17 @@ export const OfficeVirEditorBar = defineElement<{
                     : nothing}
                 <div class="users">
                     ${inputs.userNames.map((userName) => {
+                        if (userName === inputs.userName) {
+                            return html`
+                                <${OfficeVirUserMenu.assign({
+                                    userName,
+                                    color:
+                                        inputs.userNames.length > 1
+                                            ? pickUserColor(userName).color
+                                            : undefined,
+                                })}></${OfficeVirUserMenu}>
+                            `;
+                        }
                         return html`
                             <span
                                 class="user"

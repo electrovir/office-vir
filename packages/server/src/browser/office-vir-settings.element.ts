@@ -11,6 +11,7 @@ import {
 import {type UserRole, userRoles} from '../user-role.js';
 import {definitionListStyles, officeStyles} from './office-styles.js';
 import {OfficeVirUpdates} from './office-vir-updates.element.js';
+import {OfficeVirUserMenu} from './office-vir-user-menu.element.js';
 import {OfficeVirUsers} from './office-vir-users.element.js';
 
 const pageAccessChecks: Readonly<
@@ -146,9 +147,9 @@ export const OfficeVirSettings = defineElement<
                 </div>
                 <h1 class="title">Settings</h1>
                 <div class="users">
-                    <span class="user" ${tooltip(inputs.userName)}>
-                        ${inputs.userName.slice(0, 1).toUpperCase()}
-                    </span>
+                    <${OfficeVirUserMenu.assign({
+                        userName: inputs.userName,
+                    })}></${OfficeVirUserMenu}>
                 </div>
             </header>
             <nav aria-label="Settings">

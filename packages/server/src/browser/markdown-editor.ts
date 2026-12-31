@@ -31,6 +31,7 @@ const documentName = root?.dataset.name || '';
 if (!documentName || !root?.dataset.user || !root.dataset.fileId) {
     throw new Error('The markdown editor page is missing its document name, file id, or user.');
 }
+const userName = root.dataset.user;
 
 /**
  * The server ignores every change from a user who may not edit the document. It can turn read-only
@@ -64,8 +65,8 @@ provider.messageHandlers[messageAuth] = (_encoder, decoder) => {
     });
 };
 provider.awareness.setLocalStateField('user', {
-    name: root.dataset.user,
-    ...pickUserColor(root.dataset.user),
+    name: userName,
+    ...pickUserColor(userName),
 });
 
 const preview = document.createElement('iframe');
@@ -120,6 +121,7 @@ const fileName = findBaseName(documentName);
 function updateBar() {
     bar.assignInputs({
         fileName,
+        userName,
         canUndo: undoManager.canUndo(),
         canRedo: undoManager.canRedo(),
         isPreviewOpen: !preview.hidden,
