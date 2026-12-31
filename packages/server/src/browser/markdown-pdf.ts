@@ -131,8 +131,8 @@ export async function downloadMarkdownPdf({
                 )
                     .replaceAll(whitespaceBetweenBlockTags, '$1')
                     /**
-                     * A `blockquote` default style lands on the quote's paragraphs, whose own
-                     * margins override it, so the indent goes on the quote node itself.
+                     * A `blockquote` default style lands on the quote's paragraphs, whose own margins
+                     * override it, so the indent goes on the quote node itself.
                      */
                     .replaceAll('<blockquote>', `<blockquote data-pdfmake='{"margin":[12,0,0,0]}'>`)
                     .trim(),

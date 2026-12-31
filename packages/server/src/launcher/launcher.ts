@@ -151,8 +151,8 @@ export function createLauncher({
             } satisfies UpdateStatus,
             () => {
                 /**
-                 * Without a callback, sending to a server that exited throws. The one started next
-                 * is sent the status once it serves.
+                 * Without a callback, sending to a server that exited throws. The one started next is
+                 * sent the status once it serves.
                  */
             },
         );

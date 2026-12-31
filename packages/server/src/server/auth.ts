@@ -156,8 +156,7 @@ export async function createAuthClient({
                 ? await findSessionUser({
                       dataDir,
                       userName: session.userId,
-                      /** Auth-vir stamps every session it starts, so a missing start is never valid. */
-                      sessionStartedAt: session.sessionStartedAt ?? 0,
+                      sessionStartedAt: session.sessionStartedAt,
                   })
                 : undefined;
         },

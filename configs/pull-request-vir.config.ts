@@ -9,7 +9,7 @@ if (!repoOwner) {
     throw new Error('Missing GITHUB_REPOSITORY_OWNER env var.');
 }
 
-export const config: Config = {
+const config: Config = {
     assignToAuthor: true,
     blockNoMerge: true,
     ignoreDraft: true,
@@ -28,3 +28,5 @@ export const config: Config = {
         },
     ],
 };
+
+export default config;

@@ -232,7 +232,10 @@ try {
                 '-C',
                 check.isKeyOf(folder, builtReleaseFolderSources)
                     ? await builtReleaseFolderSources[folder](workDir)
-                    : /** The installed server reads this folder under its `VendorDir` name, so the two names must match. */
+                    : /**
+                       * The installed server reads this folder under its `VendorDir` name, so the two
+                       * names must match.
+                       */
                       join(vendorRootDir, folder satisfies `${VendorDir}`),
                 '.',
                 /** The AGPL requires its text and the notices to travel with every copy. */

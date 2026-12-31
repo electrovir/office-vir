@@ -167,8 +167,8 @@ export async function startServer({dataDir, port, httpsCertPath}: Readonly<Serve
             ? createSecureContext({
                   ...(await readHttpsCertificate(httpsCertPath)),
                   /**
-                   * Browsers only trust RSA and ECDSA certificates, but the key exchange can still
-                   * resist quantum computers wherever the browser supports this hybrid.
+                   * Browsers only trust RSA and ECDSA certificates, but the key exchange can still resist
+                   * quantum computers wherever the browser supports this hybrid.
                    */
                   ecdhCurve: 'X25519MLKEM768:X25519:P-256',
               })

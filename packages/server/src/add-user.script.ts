@@ -5,7 +5,7 @@
  */
 
 import {log} from '@augment-vir/common';
-import {askQuestion} from '@augment-vir/node';
+import askPassword from '@inquirer/password';
 import {parseArgs} from 'cli-vir';
 import {mkdir} from 'node:fs/promises';
 import {addUserArgDefinitions, resolveDataDir} from 'office-vir';
@@ -18,8 +18,8 @@ try {
         importMeta: import.meta,
     });
     const dataDir = resolveDataDir(args.dataDir);
-    const password = await askQuestion(`Password for ${args.name}: `, {
-        hideUserInput: true,
+    const password = await askPassword({
+        message: `Password for ${args.name}:`,
     });
     if (!password) {
         throw new Error('The password cannot be empty.');

@@ -196,8 +196,8 @@ export const OfficeVirImagePicker = defineElement<{
                                 const input = assertWrap.instanceOf(event.target, HTMLInputElement);
                                 const file = input.files?.[0];
                                 /**
-                                 * A browser fires no `change` event when the same file is picked
-                                 * again while the input still holds it.
+                                 * A browser fires no `change` event when the same file is picked again while the input
+                                 * still holds it.
                                  */
                                 input.value = '';
                                 if (!file) {
